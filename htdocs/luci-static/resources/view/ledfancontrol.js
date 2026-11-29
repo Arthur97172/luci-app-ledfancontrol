@@ -466,9 +466,17 @@ function renderUnsupported(available) {
  * below are closures created while the form is built, and they have to agree
  * with the dropdown about which LED is being edited. load() resets it, so a
  * reload starts from what is actually in the configuration.
+ *
+ * `spare` is the individual LED the page returns to when the RGB group is
+ * switched off again; it is not stored anywhere, because the configuration
+ * itself only remembers the device currently in force.
  */
+/* The virtual option name behind the RGB group checkbox; never stored. */
+var RGB_GROUP_KEY = 'rgbgroup';
+
 var ledState = {
 	device: '',
+	spare: '',
 	deviceOpt: null,
 	map: null,
 	options: []
@@ -728,6 +736,7 @@ return view.extend({
 		var self = this;
 
 		ledState.device = '';
+		ledState.spare = '';
 		ledState.deviceOpt = null;
 		ledState.map = null;
 		ledState.options = [];
@@ -744,9 +753,30 @@ return view.extend({
 				 * form loads, because that is what the options read their value
 				 * from - see ledBind().
 				 */
-				if (det.descriptor.ledDeviceKey)
+				if (det.descriptor.ledDeviceKey) {
+					var group = false;
+					var firstSingle = '';
+
 					ledState.device = uci.get(det.descriptor.config, 'led',
 						det.descriptor.ledDeviceKey) || '';
+
+					(det.descriptor.ledDevices || []).forEach(function(l) {
+						if (l.rgb && l.name === ledState.device)
+							group = true;
+
+						if (!l.rgb && !firstSingle)
+							firstSingle = l.name;
+					});
+
+					/*
+					 * When the configuration names the RGB group, the checkbox
+					 * starts ticked and `spare` is the LED it goes back to when
+					 * the box is cleared - the first real LED the device lists,
+					 * which is the one the old single-device page would have
+					 * offered first.
+					 */
+					ledState.spare = group ? firstSingle : ledState.device;
+				}
 			});
 		});
 	},
@@ -809,12 +839,87 @@ return view.extend({
 			/*
 			 * Which LED to drive is only a question on a board where the page
 			 * has a choice; the vendor daemon owns its channels outright and
-			 * leaves the list empty, so this option does not appear for it.
+			 * leaves the list empty, so these options do not appear for it.
 			 */
+			var ledGroups = [], ledSingles = [], group = null, groupOpt = null;
+
 			if (desc.ledDeviceKey && desc.ledDevices.length) {
+				desc.ledDevices.forEach(function(l) {
+					if (l.rgb)
+						ledGroups.push(l);
+					else
+						ledSingles.push(l);
+				});
+
+				group = ledGroups[0] || null;
+
+				/*
+				 * The synthetic RGB group is not a LED the kernel publishes,
+				 * and it is not a fourth entry to choose between: it is a
+				 * switch that says "drive the three channels as one lamp". So
+				 * it is offered as a checkbox, and the dropdown below then
+				 * holds only real LEDs. Clearing the box returns to the LED
+				 * the page was showing before, whose own settings were kept
+				 * all along.
+				 *
+				 * It appears only when there is something to return to; a
+				 * board with a group and no individual LEDs would lose its
+				 * only choice when the box was cleared.
+				 */
+				if (group && ledSingles.length) {
+					groupOpt = s.option(form.Flag, RGB_GROUP_KEY,
+						group.label || _('RGB group'));
+					groupOpt.default = '0';
+					groupOpt.rmempty = false;
+
+					/*
+					 * The checkbox has no option of its own in the
+					 * configuration: it is a view onto led.device, checked
+					 * exactly while that names the group. load() derives the
+					 * state, and the handlers below write led.device directly,
+					 * so write() and remove() must not touch the configuration
+					 * - the virtual option name would otherwise be stored.
+					 */
+					groupOpt.load = function() {
+						return ledState.device === group.name ? '1' : '0';
+					};
+					groupOpt.write = function() {};
+					groupOpt.remove = function() {};
+
+					groupOpt.onchange = function(ev, sid, value) {
+						var device = (value === '1') ? group.name : ledState.spare;
+						var elem;
+
+						if (!device)
+							return;
+
+						uci.set(desc.config, sid, desc.ledDeviceKey, device);
+
+						/*
+						 * The dropdown was rendered before the box was
+						 * cleared, and CBI refuses to save it empty. Put the
+						 * LED it is returning to into it first, so the
+						 * dependency pass ledSwitch() runs sees the value the
+						 * page is about to show.
+						 */
+						if (value === '0' && ledState.deviceOpt) {
+							elem = ledState.deviceOpt.getUIElement(sid);
+							if (elem) {
+								elem.setValue(device);
+								ledState.deviceOpt.cfgvalue(sid, device);
+							}
+						}
+
+						ledSwitch(desc, sid, device);
+					};
+				}
+
 				o = s.option(form.ListValue, desc.ledDeviceKey, _('LED'));
 
 				desc.ledDevices.forEach(function(l) {
+					if (l === group)
+						return;
+
 					o.value(l.name, l.label
 						? l.label
 						: (l.multicolor
@@ -825,6 +930,19 @@ return view.extend({
 				o.default = '';
 				o.rmempty = false;
 
+				if (groupOpt) {
+					/*
+					 * Choosing the group replaces the dropdown, so it is
+					 * hidden while the box is ticked. led.device is written by
+					 * the handlers above instead, and remove() must not run
+					 * when the hidden row is skipped at save time - it would
+					 * delete the group name that is the current selection.
+					 */
+					o.depends(RGB_GROUP_KEY, '0');
+					o.write = function() {};
+					o.remove = function() {};
+				}
+
 				/*
 				 * Choosing an LED chooses whose settings the three fields below
 				 * show, so the choice has to be acted on rather than just
@@ -833,6 +951,11 @@ return view.extend({
 				 */
 				if (desc.ledKeyTemplate) {
 					o.onchange = function(ev, sid, value) {
+						if (groupOpt) {
+							uci.set(desc.config, sid, desc.ledDeviceKey, value);
+							ledState.spare = value;
+						}
+
 						ledSwitch(desc, sid, value);
 					};
 
@@ -879,13 +1002,24 @@ return view.extend({
 				 * old two-key dependency.
 				 */
 				var colourDevices = (desc.ledDeviceKey ? desc.ledDevices : [])
-					.filter(function(l) { return l.multicolor; });
+					.filter(function(l) {
+						return l.multicolor && l !== (groupOpt ? group : null);
+					});
 
 				desc.effects.forEach(function(e) {
 					if (!e.colour)
 						return;
 
-					var targets = colourDevices.length ? colourDevices : [ null ];
+					/*
+					 * With the group box present, the group itself is not in
+					 * the dropdown, so its colour row has to follow the
+					 * checkbox instead; the remaining devices still follow
+					 * their own entry. A board without a device list keeps the
+					 * old two-key dependency, and one whose only colour device
+					 * is the group must not fall back to it.
+					 */
+					var targets = colourDevices.length ? colourDevices
+						: (groupOpt ? [] : [ null ]);
 
 					targets.forEach(function(l) {
 						/*
@@ -901,6 +1035,16 @@ return view.extend({
 
 						o.depends(dep);
 					});
+
+					if (groupOpt) {
+						var gdep = {};
+
+						gdep[desc.ledModeKey] = 'manual';
+						gdep[desc.ledEffectKey] = e.value;
+						gdep[RGB_GROUP_KEY] = '1';
+
+						o.depends(gdep);
+					}
 				});
 
 				/*
@@ -1068,10 +1212,15 @@ return view.extend({
 			 * draws the first LED of the list. Take the device from the dropdown
 			 * rather than from the configuration, so that the settings shown are
 			 * always the ones belonging to the LED shown.
+			 *
+			 * The exception is the RGB group: the dropdown does not list it, so
+			 * while the group box is ticked the dropdown falls back to its first
+			 * LED and its value means nothing.
 			 */
 			var devElem = ledState.deviceOpt && ledState.deviceOpt.getUIElement('led');
+			var inGroup = groupOpt && ledState.device === group.name;
 
-			if (devElem && devElem.getValue())
+			if (!inGroup && devElem && devElem.getValue())
 				ledState.device = devElem.getValue();
 
 			/*

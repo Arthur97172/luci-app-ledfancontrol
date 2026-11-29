@@ -212,7 +212,7 @@ config factory_fan 'fan'
 
 ```uci
 config led 'led'
-	option device 'blue:status'        # 当前驱动的那颗灯，空 = 不管灯
+	option device 'blue:status'        # 当前驱动的那颗灯（或 rgb:system），空 = 不管灯
 
 	option blue_status_mode 'off'      # 这颗灯自己的四项设置
 	option blue_status_effect 'on'
@@ -271,9 +271,15 @@ config fan 'fan'
 状态。这时一颗灯只能亮它自己那一种颜色，要想「白色」「黄色」就必须让几颗同时亮。
 识别规则很简单：如果 `red:<后缀>`、`green:<后缀>`、`blue:<后缀>` 三颗同时存在，并且
 都不是多色灯（没有 `multi_intensity`），界面就把它们作为一颗合成设备
-`rgb:<后缀>` 列出来，标签是「RGB 组 — <后缀>」。
+`rgb:<后缀>` 对待，并把它的开关放在「系统 RGB 灯」页顶部，一个标着「RGB 组 — <后缀>」
+的复选框。
 
-选中它并保存后，守护进程同时驱动三颗，按所选颜色给每个通道分别写 `brightness`：
+不勾选时页面照旧：下面的「LED」下拉列出各颗单色灯，保存的 `device` 是选中的那一颗。
+勾选后下拉隐藏，四行设置改成编辑 RGB 组自己的（`rgb_<前缀>_*`），多出「颜色」一行，
+保存时把 `device` 写成 `rgb:<后缀>`；再取消勾选则回到之前选中的那颗单色灯，它的
+设置原样保留。复选框本身不存配置——它只是 `device` 是否等于 `rgb:<后缀>` 的视图。
+
+驱动 RGB 组时，守护进程同时驱动三颗，按所选颜色给每个通道分别写 `brightness`：
 
 | 颜色 | 红 | 绿 | 蓝 |
 | --- | --- | --- | --- |

@@ -252,7 +252,7 @@ The generic backend reads `/etc/config/ledfancontrol`:
 
 ```uci
 config led 'led'
-	option device 'blue:status'        # the LED being driven, empty = leave it alone
+	option device 'blue:status'        # the LED being driven (or rgb:system), empty = leave it alone
 
 	option blue_status_mode 'off'      # that LED's own four settings
 	option blue_status_effect 'on'
@@ -317,10 +317,19 @@ The system LED on many boards is not a real RGB LED but three monochrome ones,
 each with nothing but on and off. One of them can only show its own colour; a
 white or yellow light means lighting several at once. The page recognises the
 pattern: when `red:<suffix>`, `green:<suffix>` and `blue:<suffix>` all exist and
-none of them is multicolour (no `multi_intensity`), it lists them as one
-synthetic device `rgb:<suffix>`, labelled "RGB group — <suffix>".
+none of them is multicolour (no `multi_intensity`), it treats them as one
+synthetic device `rgb:<suffix>`, switched by a checkbox labelled
+"RGB group — <suffix>" at the top of the System RGB LED tab.
 
-Selecting it and saving makes the daemon drive all three, writing a separate
+With the box clear the page behaves as before: the LED dropdown lists the
+individual mono LEDs, and the saved `device` is whichever one is selected. With
+it ticked the dropdown is hidden, the four rows edit the group's own settings
+(`rgb_<prefix>_*`), a colour row appears, and the saved `device` becomes
+`rgb:<suffix>`; clearing the box again returns to the LED selected before, whose
+settings are untouched. The checkbox stores nothing itself — it is a view of
+whether `device` equals `rgb:<suffix>`.
+
+Driving the group makes the daemon drive all three, writing a separate
 `brightness` per channel for the chosen colour:
 
 | Colour | Red | Green | Blue |
