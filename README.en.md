@@ -67,10 +67,16 @@ are deleted:
 
 * Every LED goes back to the kernel state recorded at the start of this boot,
   and the fan's `pwm1` and `pwm1_enable` go back to the values the daemon found
-  when it first took over. Both snapshots describe this boot only (they live in
-  `/tmp`); if the daemon never ran since boot — with the vendor `factory-pwm`
-  backend in charge, for instance — nothing is touched, because nothing was
-  changed.
+  when it first took over. The LED snapshot records every writable attribute of
+  each LED, not just the ones this app writes: a trigger's own parameters (the
+  netdev trigger's `device_name` and `link`, the timer's `delay_on` and
+  `delay_off`, a multicolor LED's `multi_intensity`) are saved along with it, so
+  a router with a different set of LEDs is restored completely too. The
+  snapshots describe this boot only (they live in `/tmp`); if the daemon never
+  ran since boot — with the vendor `factory-pwm` backend in charge, for instance
+  — nothing is touched, because nothing was changed. The restore only uses the
+  kernel's LED and hwmon interfaces, so it does not depend on the router model
+  or the OpenWrt version.
 * `/etc/config/ledfancontrol` is deleted. It is created by uci-defaults on the
   first install and is not a package file, so the package manager would
   otherwise leave it behind for the next install to reuse.
@@ -410,11 +416,13 @@ transliteration gives, `rgb_system`.
 `auto` means handing the LED back to the kernel, and the only state this daemon
 can honestly restore is the one the kernel itself left at boot. So before it
 writes anything — on the first start after each boot — it records every writable
-LED's `trigger`, `brightness`, `delay_on`/`delay_off` and `multi_intensity` in
-`/tmp/.ledfancontrol-defaults/`; `auto` then restores that snapshot. The snapshot
-only fills in missing entries, so an ordinary restart (every Save & Apply
-restarts the daemon) never mistakes the daemon's own settings for "defaults". With
-no snapshot it writes nothing rather than inventing a state.
+attribute of every writable LED (the `trigger` plus its parameters, such as
+`delay_on`/`delay_off`, `device_name`, `link` and `multi_intensity`) in
+`/tmp/.ledfancontrol-defaults/leds/<name>/`; `auto` then restores that snapshot:
+the trigger first, then its parameters, and brightness last. The snapshot only
+fills in missing entries, so an ordinary restart (every Save & Apply restarts the
+daemon) never mistakes the daemon's own settings for "defaults". With no snapshot
+it writes nothing rather than inventing a state.
 
 The earlier implementation guessed instead: it picked the first trigger in the
 list that was neither `none` nor the current one, and set brightness to maximum.

@@ -187,6 +187,10 @@ led_pct() {
 # /tmp is the right place: the values describe this boot. After a reboot the
 # kernel applies the device tree's default-state again, and the cache must be
 # taken anew rather than carried across.
+#
+# Each LED gets a directory of its own below leds/, holding one file per
+# attribute - see capture_defaults(). The fan's snapshot is the plain file
+# beside that directory, so an LED named "fan" cannot collide with it.
 DEFAULTS_DIR=/tmp/.ledfancontrol-defaults
 
 # The bracketed entry in a trigger list, or empty.
@@ -194,14 +198,27 @@ current_trigger() {
 	sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$1" 2>/dev/null
 }
 
+# The snapshot directory of one LED, named the way UCI spells the LED.
+led_default_dir() {
+	printf '%s\n' "$DEFAULTS_DIR/leds/$(printf '%s' "$1" | tr -c 'A-Za-z0-9_' '_')"
+}
+
 # Record the state of every LED the daemon could drive, once per boot.
+#
+# Everything the kernel publishes as a writable attribute of the LED is
+# recorded, not only the values this daemon writes itself. A trigger's own
+# attributes are state too - netdev's device_name and link, the timer's delays
+# - and they exist only while that trigger is active, so restoring the trigger
+# name alone would bring back a LED that is lit but no longer watching its
+# interface. One file per attribute keeps each value byte for byte, including
+# the ones this script has no reason to understand.
 #
 # Only files that do not exist yet are written, so a manual configuration
 # applied by an earlier start is never captured as "the default": the first
 # start happens before apply_led(), while the LEDs still show the kernel's
 # state.
 capture_defaults() {
-	local d name file trigger brightness delay_on delay_off mi
+	local d name dir file attr
 
 	mkdir -p "$DEFAULTS_DIR" 2>/dev/null || return 0
 
@@ -209,22 +226,35 @@ capture_defaults() {
 		[ -w "$d/brightness" ] || continue
 
 		name="${d##*/}"
-		file="$DEFAULTS_DIR/$(printf '%s' "$name" | tr -c 'A-Za-z0-9_' '_')"
-		[ -e "$file" ] && continue
+		dir="$(led_default_dir "$name")"
+		[ -e "$dir" ] && continue
+		# A flat snapshot left by a daemon older than this one still holds the
+		# state of this boot; do not capture over it.
+		[ -e "$DEFAULTS_DIR/$(printf '%s' "$name" | tr -c 'A-Za-z0-9_' '_')" ] &&
+			continue
 
-		trigger="$(current_trigger "$d/trigger")"
-		brightness="$(cat "$d/brightness" 2>/dev/null)"
-		delay_on="$(cat "$d/delay_on" 2>/dev/null)"
-		delay_off="$(cat "$d/delay_off" 2>/dev/null)"
-		mi="$(cat "$d/multi_intensity" 2>/dev/null)"
+		mkdir -p "$dir" 2>/dev/null || continue
 
-		{
-			printf 'trigger=%s\n' "$trigger"
-			printf 'brightness=%s\n' "$brightness"
-			printf 'delay_on=%s\n' "$delay_on"
-			printf 'delay_off=%s\n' "$delay_off"
-			printf 'multi_intensity=%s\n' "$mi"
-		} > "$file" 2>/dev/null
+		current_trigger "$d/trigger" > "$dir/trigger" 2>/dev/null
+		cat "$d/brightness" > "$dir/brightness" 2>/dev/null
+
+		for file in "$d"/*; do
+			[ -f "$file" ] || continue
+			[ -w "$file" ] || continue
+
+			attr="${file##*/}"
+			case "$attr" in
+				# trigger and brightness have their own files above and
+				# below, and are written in a fixed order on restore.
+				trigger|brightness) continue ;;
+				# Not state: the event files and the kernel's read-only
+				# limits (max_brightness and multi_index are 0444, but this
+				# runs as root, where -w alone does not say so).
+				uevent|brightness_hw_changed|max_brightness|multi_index) continue ;;
+			esac
+
+			cat "$file" > "$dir/$attr" 2>/dev/null
+		done
 	done
 }
 
@@ -233,14 +263,48 @@ capture_defaults() {
 # Returns non-zero when nothing was recorded, in which case the caller leaves
 # the LED alone: inventing a state is worse than touching nothing.
 restore_default() {
-	local dir="$1" file name key value
+	local dir="$1" file name snap key value attr
 	local trigger='' brightness='' delay_on='' delay_off='' mi=''
 
 	[ -d "$dir" ] || return 1
 
 	name="${dir##*/}"
+	snap="$(led_default_dir "$name")"
+
+	if [ -d "$snap" ]; then
+		trigger="$(cat "$snap/trigger" 2>/dev/null)"
+		case "$trigger" in
+			''|*[!A-Za-z0-9_-]*) trigger='none' ;;
+		esac
+
+		# The trigger first: its attributes below only exist while it is the
+		# active one.
+		echo "$trigger" > "$dir/trigger" 2>/dev/null
+
+		for file in "$snap"/*; do
+			[ -f "$file" ] || continue
+			attr="${file##*/}"
+			case "$attr" in
+				trigger|brightness) continue ;;
+			esac
+			[ -f "$dir/$attr" ] || continue
+
+			cat "$file" > "$dir/$attr" 2>/dev/null
+		done
+
+		# Brightness last: a trigger change resets it, and the LED should only
+		# be lit once the trigger it belongs to is fully configured.
+		[ -f "$snap/brightness" ] &&
+			cat "$snap/brightness" > "$dir/brightness" 2>/dev/null
+
+		return 0
+	fi
+
+	# A flat key=value snapshot from a daemon older than this one. It is still
+	# the right state for the boot it was taken in, so it keeps working until
+	# the next reboot.
 	file="$DEFAULTS_DIR/$(printf '%s' "$name" | tr -c 'A-Za-z0-9_' '_')"
-	[ -r "$file" ] || return 1
+	[ -f "$file" ] || return 1
 
 	while IFS='=' read -r key value; do
 		case "$key" in

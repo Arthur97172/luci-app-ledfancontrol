@@ -62,6 +62,13 @@ PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)
 # snapshot auto mode reads, and reimplementing that here would let the two
 # copies drift apart.
 #
+# On the apk build the prerm content becomes the package's pre-deinstall
+# script. On the opkg build (24.10) the generated prerm only calls
+# default_prerm, and this content is installed beside it as `<pkg>.prerm-pkg`,
+# which default_prerm sources before it stops init scripts. Both paths were
+# verified against the per-manager packaging, so the script is not dead code
+# on either one.
+#
 # Both scripts skip when IPKG_INSTROOT is set (the package is being installed
 # into an image, not onto a running system) and when PKG_UPGRADE is 1 (opkg
 # runs prerm/postrm during an upgrade too; an upgrade must keep the settings).
