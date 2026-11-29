@@ -444,9 +444,13 @@ apply_led() {
 
 	# The page's RGB group is a synthetic name, not a kernel LED; expand it
 	# before the path check below, which would otherwise look for a directory
-	# that does not exist.
+	# that does not exist. The suffix becomes part of a path too, so it gets
+	# the same check the plain name gets.
 	case "$led_device" in
 		rgb:*)
+			case "${led_device#rgb:}" in
+				''|*/*|.*) return 0 ;;
+			esac
 			apply_rgb_group "${led_device#rgb:}"
 			return 0
 			;;
