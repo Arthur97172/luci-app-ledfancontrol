@@ -436,6 +436,112 @@ apply_one_led() {
 	led_state="${led_color}_${led_effect}"
 }
 
+# True when some setting was stored under this LED's own name. The page only
+# writes the fields the user touched, so one option is enough; the rest fall
+# back to the global values, which is what the page shows for them too.
+led_has_own_settings() {
+	local prefix="$1" key value
+
+	for key in mode effect color brightness; do
+		config_get value led "${prefix}$key" '__lfc_unset__'
+		[ "$value" = '__lfc_unset__' ] || return 0
+	done
+
+	return 1
+}
+
+# Remember one LED for the status document's `leds` array. The entry is a
+# name|mode|effect|percent line; write_status() publishes the list when more than
+# one LED was driven, because then no single one describes the lighting. The
+# effect is the configured one - meaningless unless the mode is manual, but
+# carrying it beats making the reader infer it from a colour-and-effect token.
+record_led() {
+	LED_ENTRIES="$LED_ENTRIES$1|$led_mode|$led_effect|$led_bright_pct
+"
+	LED_COUNT=$(( LED_COUNT + 1 ))
+}
+
+# Apply every LED other than the selected one that has settings of its own.
+#
+# The page stores the four settings under the selected LED's name, and with the
+# RGB group switched off its three channels are meant to combine freely: blue
+# steady, green blinking, red off. That only works if each channel's settings
+# are applied, not just the ones belonging to the entry currently picked in the
+# LED list, which is merely the one being edited.
+#
+# An LED takes part only when it has settings of its own. Without any, it was
+# never configured, and writing to it would stomp on whatever the kernel is
+# doing with it - mmc0::'s activity trigger, for instance.
+#
+# The work runs in a subshell: apply_one_led() and restore_default() publish
+# led_state and led_bright_pct, and the status document describes the selected
+# LED, so the other LEDs' results must not leak out.
+apply_own_leds() {
+	local skip="$1" group_suffix="${2:-}" d name prefix mode effect colour bright entry
+
+	for d in "$LED_ROOT"/*; do
+		[ -d "$d" ] || continue
+		[ -w "$d/brightness" ] || continue
+
+		name="${d##*/}"
+		[ "$name" = "$skip" ] && continue
+
+		# While the group is ticked it owns its three channels outright; their
+		# own settings are dormant, not applied and then overwritten.
+		if [ -n "$group_suffix" ]; then
+			case "$name" in
+				red:"$group_suffix"|green:"$group_suffix"|blue:"$group_suffix")
+					continue ;;
+			esac
+		fi
+
+		prefix="$(printf '%s' "$name" | tr -c 'A-Za-z0-9_' '_')_"
+
+		led_has_own_settings "$prefix" || continue
+
+		config_get mode led "${prefix}mode" "$led_mode_def"
+		config_get effect led "${prefix}effect" "$led_effect_def"
+		config_get colour led "${prefix}color" "$led_color_def"
+		config_get bright led "${prefix}brightness" "$led_bright_def"
+
+		entry="$(
+			led_mode="$mode"
+			led_effect="$effect"
+			led_color="$colour"
+			led_bright="$bright"
+			led_state=''
+			led_bright_pct=0
+
+			case "$mode" in
+				off)
+					echo none > "$d/trigger" 2>/dev/null
+					echo 0 > "$d/brightness" 2>/dev/null
+					led_state='off'
+					led_bright_pct=0
+					;;
+				auto)
+					led_state='auto'
+					if restore_default "$d"; then
+						led_bright_pct="$(led_live_pct "$d")"
+					else
+						led_bright_pct="$led_bright"
+					fi
+					;;
+				*)
+					apply_one_led "$d"
+					;;
+			esac
+
+			printf '%s|%s|%s|%s\n' "$name" "$mode" "$effect" \
+				"$led_bright_pct"
+		)"
+
+		LED_ENTRIES="$LED_ENTRIES$entry
+"
+		LED_COUNT=$(( LED_COUNT + 1 ))
+	done
+}
+
 apply_led() {
 	local dir
 
@@ -455,7 +561,11 @@ apply_led() {
 			case "${led_device#rgb:}" in
 				''|*/*|.*) return 0 ;;
 			esac
+			# The group owns its three channels; any other configured LED
+			# keeps being driven.
+			apply_own_leds "$led_device" "${led_device#rgb:}"
 			apply_rgb_group "${led_device#rgb:}"
+			record_led "$led_device"
 			return 0
 			;;
 	esac
@@ -471,10 +581,15 @@ apply_led() {
 	dir="$LED_ROOT/$led_device"
 	[ -d "$dir" ] || return 0
 
+	# Other configured LEDs are applied first, so that the state reported after
+	# this function belongs to the selected one.
+	apply_own_leds "$led_device"
+
 	if [ "$led_mode" = 'off' ]; then
 		echo none > "$dir/trigger" 2>/dev/null
 		echo 0 > "$dir/brightness" 2>/dev/null
 		led_bright_pct=0
+		record_led "$led_device"
 		return 0
 	fi
 
@@ -485,10 +600,12 @@ apply_led() {
 		else
 			led_bright_pct="$led_bright"
 		fi
+		record_led "$led_device"
 		return 0
 	fi
 
 	apply_one_led "$dir"
+	record_led "$led_device"
 	return 0
 }
 
@@ -675,6 +792,33 @@ write_status() {
 		printf '\t"fan_pwm_0_255": %s,\n' "$pwm255"
 		printf '\t"thermal_state": %s,\n' "$thermal_state"
 
+		# When the page drove more than one LED - the three channels of the RGB
+		# lamp, or any other LED configured on its own - no single state and
+		# brightness describes the lighting, so the list goes out beside the
+		# scalars. The scalars keep describing the selected LED, which is what
+		# older pages read. Sorted by name so that the caption is stable.
+		if [ "$LED_COUNT" -gt 1 ]; then
+			(
+				IFS='
+'
+				sep=''
+				printf '\t"leds": [\n'
+				for entry in $(printf '%s' "$LED_ENTRIES" | sort); do
+					name="${entry%%|*}"
+					rest="${entry#*|}"
+					mode="${rest%%|*}"
+					rest="${rest#*|}"
+					effect="${rest%%|*}"
+					pct="${rest#*|}"
+					printf '%s\t\t{"name": "%s", "mode": "%s", "effect": "%s", "brightness_percent": %s}' \
+						"$sep" "$name" "$mode" "$effect" "$pct"
+					sep=',
+'
+				done
+				printf '\n\t],\n'
+			)
+		fi
+
 		# The hottest reading is repeated inside `sensors` rather than only
 		# sitting at the top level, because that is the object the view renders
 		# and the descriptor's entry for it is keyed there. It is the first key
@@ -703,6 +847,12 @@ led_state='off'
 # return early because there is no LED to drive leave the configured value, which
 # is what the document has always carried there.
 led_bright_pct="$led_bright"
+
+# One name|mode|effect|percent line per LED the start actually drove - see
+# record_led(). More than one means the page's LEDs were combined, and the
+# status document lists them instead of describing a single one.
+LED_ENTRIES=''
+LED_COUNT=0
 
 target_pwm=0
 pwm255=0

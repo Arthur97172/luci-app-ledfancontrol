@@ -4,7 +4,7 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-ledfancontrol 1.1.8\n"
+"Project-Id-Version: luci-app-ledfancontrol 1.1.9\n"
 "Report-Msgid-Bugs-To: https://github.com/Arthur97172/luci-app-ledfancontrol/issues\n"
 "POT-Creation-Date: 2026-10-15 00:00+0000\n"
 "MIME-Version: 1.0\n"
@@ -310,4 +310,10 @@ msgstr ""
 
 #: htdocs/luci-static/resources/view/ledfancontrol.js:904
 msgid "RGB light group"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/ledfancontrol.js:1009
+msgid ""
+"Every LED with saved settings is driven; this list picks the one the fields "
+"below edit."
 msgstr ""

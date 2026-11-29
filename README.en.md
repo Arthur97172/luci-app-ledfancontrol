@@ -252,14 +252,15 @@ The generic backend reads `/etc/config/ledfancontrol`:
 
 ```uci
 config led 'led'
-	option device 'blue:status'        # the LED being driven (or rgb:system), empty = leave it alone
+	option device 'blue:status'        # the LED being edited/reported (or rgb:system), empty = leave it alone
 
 	option blue_status_mode 'off'      # that LED's own four settings
 	option blue_status_effect 'on'
 	option blue_status_color 'blue'    # only where the LED has multi_intensity
 	option blue_status_brightness '40'
 
-	option green_status_mode 'auto'    # another LED, unaffected by the above
+	option green_status_mode 'manual'  # settings of its own, so it is driven too
+	option green_status_effect 'blink'
 	option green_status_brightness '100'
 
 	option rgb_system_mode 'manual'    # three mono LEDs driven as one RGB LED
@@ -321,13 +322,23 @@ none of them is multicolour (no `multi_intensity`), it treats them as one
 synthetic device `rgb:<suffix>`, switched by a checkbox labelled
 "RGB light group" at the top of the System RGB LED tab.
 
-With the box clear the page behaves as before: the LED dropdown lists the
-individual mono LEDs, and the saved `device` is whichever one is selected. With
-it ticked the dropdown is hidden, the four rows edit the group's own settings
-(`rgb_<prefix>_*`), a colour row appears, and the saved `device` becomes
-`rgb:<suffix>`; clearing the box again returns to the LED selected before, whose
-settings are untouched. The checkbox stores nothing itself — it is a view of
-whether `device` equals `rgb:<suffix>`.
+With the box clear, the LED dropdown lists the individual mono LEDs and decides
+only **which one the rows below edit**: on save the daemon drives **every LED
+that has settings of its own**. Set blue to manual steady 80 %, green to manual
+blinking 50 % and red to off, saving each once, and all three take effect
+together — green blinking on top of blue, red dark. Each LED keeps its own mode
+(automatic/off/manual), effect and brightness; automatic restores the kernel
+state from boot, off really switches it off. A mono LED that has **never had any
+setting saved** is left alone, so whatever the kernel is doing with it (an
+`mmc0::` activity trigger, say) keeps happening.
+
+With the box ticked the dropdown is hidden, the four rows edit the group's own
+settings (`rgb_<prefix>_*`), a colour row appears, and the saved `device`
+becomes `rgb:<suffix>`; clearing the box again returns to the LED selected
+before, and the three channels then each apply their own settings. While the box
+is ticked those three channels' own settings are dormant — the group writes them
+— but any other LED with settings of its own keeps being driven. The checkbox
+stores nothing itself — it is a view of whether `device` equals `rgb:<suffix>`.
 
 Driving the group makes the daemon drive all three, writing a separate
 `brightness` per channel for the chosen colour:
@@ -460,6 +471,16 @@ name. A backend that grows a sensor therefore needs no change here.
 vendor backend has a tachometer and reports RPM; the generic one has none and
 reports the duty cycle it wrote. Rendering "0 RPM" for a backend that never
 claimed to know the speed would be worse than not showing a speed.
+
+**When several LEDs are driven, the document carries a `leds` list.** With the
+RGB group switched off and settings saved for several mono LEDs, no single
+`led`/`brightness_percent` pair describes the lighting, so the daemon lists each
+LED it drove — name, mode, effect and effective brightness. The page then draws
+the Lighting bar for the **brightest** of them and captions it one clause per
+LED, e.g. `blue:system Solid on 80% · green:system Blinking 50% · red:system
+Off`. When only one light is driven — a single LED, or the RGB group with no
+other LED configured — the document is exactly what it always was, so older
+pages keep working.
 
 **The page draws it as bars.** Lighting uses the effective brightness and the fan
 the duty cycle, each with a progress bar and a caption. Temperature's hottest

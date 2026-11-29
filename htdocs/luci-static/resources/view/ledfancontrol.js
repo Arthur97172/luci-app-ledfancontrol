@@ -167,10 +167,47 @@ function renderStatus(desc, st) {
 		return;
 	}
 
-	/* Lighting: the percentage is the bar, the LED and its mode the caption. */
+	/* Lighting: the percentage is the bar, the LEDs driving it the caption. */
+	var ledPercent = st.brightness_percent;
 	var ledHint = [st.led, st.led_mode].filter(function(v) {
 		return v !== null && v !== undefined && v !== '';
 	}).join(' · ');
+
+	/*
+	 * With the RGB group switched off, every LED that has settings of its own
+	 * is driven, so the backend lists them instead of naming the one picked in
+	 * the form. The bar then shows the brightest of them, and the caption gets
+	 * one clause per LED - "off" alone would be wrong while its neighbours are
+	 * lit. Backends that drive a single light do not send the list at all.
+	 */
+	if (Array.isArray(st.leds) && st.leds.length > 1) {
+		var effectLabels = {};
+
+		(desc.effects || []).forEach(function(effect) {
+			effectLabels[effect.value] = effect.label;
+		});
+
+		ledHint = st.leds.map(function(led) {
+			var parts = [ led.name || '?' ];
+
+			if (led.mode === 'off') {
+				parts.push(_('Off'));
+			}
+			else {
+				if (led.mode === 'manual' && effectLabels[led.effect])
+					parts.push(effectLabels[led.effect]);
+
+				if (led.brightness_percent != null)
+					parts.push(pct(led.brightness_percent) + '%');
+			}
+
+			return parts.join(' ');
+		}).join(' · ');
+
+		ledPercent = Math.max.apply(null, st.leds.map(function(led) {
+			return Number(led.brightness_percent) || 0;
+		}));
+	}
 
 	/*
 	 * The fan block is assembled from whichever fields the document actually
@@ -234,8 +271,8 @@ function renderStatus(desc, st) {
 	});
 
 	var blocks = [
-		metric('led', _('Lighting'), pct(st.brightness_percent),
-			st.brightness_percent == null ? '--' : pct(st.brightness_percent) + '%',
+		metric('led', _('Lighting'), pct(ledPercent),
+			ledPercent == null ? '--' : pct(ledPercent) + '%',
 			ledHint, 'ok'),
 		metric('fan', _('Fan'), fanPercent, fanValue, fan.join(' · '), 'ok')
 	];
@@ -887,8 +924,8 @@ return view.extend({
 				 * switch that says "drive the three channels as one lamp". So
 				 * it is offered as a checkbox, and the dropdown below then
 				 * holds only real LEDs. Clearing the box returns to the LED
-				 * the page was showing before, whose own settings were kept
-				 * all along.
+				 * the page was showing before, and every channel that was
+				 * given settings of its own now applies on its own.
 				 *
 				 * It appears only when there is something to return to; a
 				 * board with a group and no individual LEDs would lose its
@@ -962,6 +999,14 @@ return view.extend({
 
 				o.default = '';
 				o.rmempty = false;
+
+				/*
+				 * The fields below edit one LED at a time, but saving no longer
+				 * means "drive only this one": the daemon applies every LED that
+				 * has settings of its own, which is what makes combinations such
+				 * as blue steady with green blinking possible.
+				 */
+				o.description = _('Every LED with saved settings is driven; this list picks the one the fields below edit.');
 
 				if (groupOpt) {
 					/*
