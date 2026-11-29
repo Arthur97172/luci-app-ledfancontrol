@@ -52,6 +52,40 @@ This produces both `luci-app-ledfancontrol` and
 `luci-i18n-ledfancontrol-zh-cn`. Both `.ipk` (opkg) and `.apk`
 (apk-openssl, OpenWrt 25.12+) are supported.
 
+### Uninstalling
+
+```sh
+# OpenWrt 25.12
+apk del luci-app-ledfancontrol luci-i18n-ledfancontrol-zh-cn
+
+# OpenWrt 24.10
+opkg remove luci-app-ledfancontrol luci-i18n-ledfancontrol-zh-cn
+```
+
+Removal stops and disables the daemon, then cleans up before the package files
+are deleted:
+
+* Every LED goes back to the kernel state recorded at the start of this boot,
+  and the fan's `pwm1` and `pwm1_enable` go back to the values the daemon found
+  when it first took over. Both snapshots describe this boot only (they live in
+  `/tmp`); if the daemon never ran since boot — with the vendor `factory-pwm`
+  backend in charge, for instance — nothing is touched, because nothing was
+  changed.
+* `/etc/config/ledfancontrol` is deleted. It is created by uci-defaults on the
+  first install and is not a package file, so the package manager would
+  otherwise leave it behind for the next install to reuse.
+* The LuCI menu cache is cleared and rpcd is restarted. A browser session
+  opened before the removal has this page's ACL cached at login time, so
+  deleting `acl.d` alone would not revoke it; restarting rpcd logs those
+  sessions out, so the next visit asks for a fresh login and the removed page
+  no longer appears.
+* Upgrades are unaffected: only a real removal (`apk del` / `opkg remove`)
+  triggers the cleanup, and upgrades keep both the configuration and the
+  hardware state.
+
+`/etc/config/factory_pwm` is left alone — it belongs to the vendor `factory-pwm`
+package, not to this one.
+
 ## How it works
 
 The app has five parts:

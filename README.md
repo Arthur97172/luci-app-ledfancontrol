@@ -46,6 +46,34 @@ make package/luci-app-ledfancontrol/compile V=s
 会同时产出 `luci-app-ledfancontrol` 与 `luci-i18n-ledfancontrol-zh-cn` 两个包。
 同时支持 `.ipk`（opkg）与 `.apk`（apk-openssl，OpenWrt 25.12+）。
 
+### 卸载
+
+```sh
+# OpenWrt 25.12
+apk del luci-app-ledfancontrol luci-i18n-ledfancontrol-zh-cn
+
+# OpenWrt 24.10
+opkg remove luci-app-ledfancontrol luci-i18n-ledfancontrol-zh-cn
+```
+
+卸载脚本会先停止并禁用守护进程，再在删除文件之前完成这些清理：
+
+* 把每颗灯恢复成这次开机时的内核状态，把风扇的 `pwm1` 和 `pwm1_enable`
+  恢复成守护进程接管前的值。两份快照都只描述本次开机（存放在 `/tmp` 下）；
+  如果这次开机后守护进程从未运行过——例如原厂 `factory-pwm` 正在接管——
+  就什么都不做，因为它没碰过硬件。
+* 删除 `/etc/config/ledfancontrol`。这个文件是首次安装时由 uci-defaults
+  生成的，不在包的文件列表里，包管理器不会替你删；留下的旧配置会被下一次
+  安装直接复用。
+* 清掉 LuCI 的菜单缓存并重启 rpcd。已经打开的网页会话在登录时就把本页的
+  ACL 缓存在了会话里，只删 `acl.d` 文件并不会让它失效；重启 rpcd 会让这些
+  会话立即注销，下次进入 LuCI 需要重新登录，被移除的页面也不会再出现。
+* 升级不受影响：只有真正的卸载（`apk del` / `opkg remove`）才触发这些清理，
+  升级时配置与硬件状态都保留。
+
+`/etc/config/factory_pwm` 不会被删除——它属于原厂的 `factory-pwm` 包，不是
+本包生成的。
+
 ## 工作原理
 
 本应用由五层组成：

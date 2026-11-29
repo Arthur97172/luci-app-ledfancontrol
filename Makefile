@@ -8,7 +8,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-ledfancontrol
-PKG_VERSION:=1.1.9
+PKG_VERSION:=1.2.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-3.0-only
@@ -52,6 +52,58 @@ LUCI_MAINTAINER:=Arthur97172 <Arthur97172@users.noreply.github.com>
 # telling the same story. luci.mk assigns PKG_PO_VERSION with ?=, so this
 # definition is respected, and it also skips findrev during the package scan.
 PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)
+
+# ---------------------------------------------------------------------------
+# uninstall
+#
+# luci.mk/BuildPackage turns these two variables into the package manager's
+# prerm and postrm scripts. The hardware restore itself lives in the daemon's
+# `restore` argument: putting the LEDs back means reading the same per-boot
+# snapshot auto mode reads, and reimplementing that here would let the two
+# copies drift apart.
+#
+# Both scripts skip when IPKG_INSTROOT is set (the package is being installed
+# into an image, not onto a running system) and when PKG_UPGRADE is 1 (opkg
+# runs prerm/postrm during an upgrade too; an upgrade must keep the settings).
+# apk runs neither script on an upgrade - it has separate pre/post-upgrade
+# scripts - but the guard costs nothing and covers the opkg build.
+# ---------------------------------------------------------------------------
+
+define Package/luci-app-ledfancontrol/prerm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ "$${PKG_UPGRADE}" = "1" ] && exit 0
+if [ -x /etc/init.d/ledfancontrol ]; then
+	/etc/init.d/ledfancontrol stop
+	/etc/init.d/ledfancontrol disable
+fi
+[ -x /usr/libexec/ledfancontrol-daemon ] && /usr/libexec/ledfancontrol-daemon restore
+exit 0
+endef
+
+define Package/luci-app-ledfancontrol/postrm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ "$${PKG_UPGRADE}" = "1" ] && exit 0
+# Written by uci-defaults on first install, never owned by the package, so the
+# package manager leaves it behind unless it is removed here.
+rm -f /etc/config/ledfancontrol
+# State from this boot only; the daemon recreates what it needs on the next
+# install. The defaults directory is only removed after prerm's restore used it.
+rm -f /tmp/ledfancontrol-status.json
+rm -rf /tmp/.ledfancontrol-defaults /tmp/.ledfancontrol-probe.*
+# LuCI compiles the menu into these caches; without clearing them the removed
+# entry can keep showing up.
+rm -f /tmp/luci-indexcache* 2>/dev/null
+rm -rf /tmp/luci-modulecache/* 2>/dev/null
+# Restarting rpcd drops every LuCI session. One opened before the removal still
+# carries the package's ACL in memory, so this is what logs it out instead of
+# leaving the removed page reachable until the session times out.
+if [ -x /etc/init.d/rpcd ]; then
+	/etc/init.d/rpcd restart >/dev/null 2>&1
+fi
+exit 0
+endef
 
 include $(TOPDIR)/feeds/luci/luci.mk
 

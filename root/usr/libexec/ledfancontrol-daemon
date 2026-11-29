@@ -613,15 +613,16 @@ apply_led() {
 # fan
 # ---------------------------------------------------------------------------
 
-# The hwmon directory of the configured fan, or empty. Matched by the name the
-# driver reports, not by the hwmon index - see the header.
+# The hwmon directory of the fan named by the argument, or of the configured
+# fan when there is none, or empty. Matched by the name the driver reports, not
+# by the hwmon index - see the header.
 fan_dir() {
-	local d name
+	local d name want="${1:-$fan_hwmon}"
 
 	for d in "$HWMON_ROOT"/hwmon*; do
 		[ -r "$d/name" ] || continue
 		name="$(cat "$d/name" 2>/dev/null)"
-		[ "$name" = "$fan_hwmon" ] || continue
+		[ "$name" = "$want" ] || continue
 		[ -w "$d/pwm1" ] || continue
 
 		printf '%s\n' "$d"
@@ -774,6 +775,77 @@ curve_pwm() {
 }
 
 # ---------------------------------------------------------------------------
+# handing the hardware back
+# ---------------------------------------------------------------------------
+
+# The fan state is snapshotted for the same reason the LED state is: the
+# uninstaller has to hand the fan back the way this boot left it, rather than
+# to a value this package invented. Only the first start after a boot records
+# it, and it is recorded before pwm1_enable is written further down.
+capture_fan_default() {
+	local file="$DEFAULTS_DIR/fan"
+
+	[ -n "$FAN_DIR" ] || return 0
+	[ -e "$file" ] && return 0
+	mkdir -p "$DEFAULTS_DIR" 2>/dev/null || return 0
+
+	{
+		printf 'hwmon=%s\n' "$fan_hwmon"
+		printf 'pwm1_enable=%s\n' "$(cat "$FAN_DIR/pwm1_enable" 2>/dev/null)"
+		printf 'pwm1=%s\n' "$(cat "$FAN_DIR/pwm1" 2>/dev/null)"
+	} > "$file" 2>/dev/null
+}
+
+# Undo everything this daemon may have changed. The package's prerm runs it as
+# `ledfancontrol-daemon restore`, once, after the service has been stopped.
+#
+# Anything without a snapshot is left alone: the daemon never wrote it, so
+# there is nothing to undo and inventing a state would be worse than touching
+# nothing. That is also what keeps the vendor backend untouched - with
+# factory-pwm installed this daemon never starts and records nothing.
+restore_hardware() {
+	local d file key value want='' enable='' pwm='' dir=''
+
+	for d in "$LED_ROOT"/*; do
+		[ -d "$d" ] || continue
+		restore_default "$d"
+	done
+
+	file="$DEFAULTS_DIR/fan"
+	[ -r "$file" ] || return 0
+
+	while IFS='=' read -r key value; do
+		case "$key" in
+			hwmon)       want="$value" ;;
+			pwm1_enable) enable="$value" ;;
+			pwm1)        pwm="$value" ;;
+		esac
+	done < "$file"
+
+	dir="$(fan_dir "${want:-$fan_hwmon}")" || return 0
+
+	# The duty cycle first: the channel is still in manual mode, so the write
+	# lands; switching pwm1_enable afterwards may hand the fan to the kernel
+	# governor, whose own value then takes over.
+	case "$pwm" in
+		''|*[!0-9]*) ;;
+		*) echo "$pwm" > "$dir/pwm1" 2>/dev/null ;;
+	esac
+	case "$enable" in
+		''|*[!0-9]*) ;;
+		*) echo "$enable" > "$dir/pwm1_enable" 2>/dev/null ;;
+	esac
+}
+
+# Not a daemon mode: the uninstaller starts the daemon this way exactly once,
+# so that removing the package does not leave the lights and the fan in
+# whatever state the daemon last set.
+if [ "${1:-}" = 'restore' ]; then
+	restore_hardware
+	exit 0
+fi
+
+# ---------------------------------------------------------------------------
 # status
 # ---------------------------------------------------------------------------
 
@@ -883,6 +955,9 @@ TEMP_CHANNELS=''
 probe_temp_channels
 
 FAN_DIR="$(fan_dir)" || FAN_DIR=''
+
+# Before the first write to pwm1_enable: this is what the uninstaller restores.
+capture_fan_default
 
 fan_owner='none'
 
