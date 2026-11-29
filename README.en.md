@@ -262,6 +262,11 @@ config led 'led'
 	option green_status_mode 'auto'    # another LED, unaffected by the above
 	option green_status_brightness '100'
 
+	option rgb_system_mode 'manual'    # three mono LEDs driven as one RGB LED
+	option rgb_system_effect 'on'
+	option rgb_system_color 'white'
+	option rgb_system_brightness '60'
+
 	option mode 'auto'                 # the old global value, kept as a fallback
 
 config fan 'fan'
@@ -305,6 +310,61 @@ Reads walk a three-step fallback:
 So an existing configuration needs no migration, and an LED that has not been
 given settings of its own **inherits** the global ones — which is why the value
 the page shows and the value the daemon applies are the same one.
+
+### RGB groups: how three mono LEDs mix
+
+The system LED on many boards is not a real RGB LED but three monochrome ones,
+each with nothing but on and off. One of them can only show its own colour; a
+white or yellow light means lighting several at once. The page recognises the
+pattern: when `red:<suffix>`, `green:<suffix>` and `blue:<suffix>` all exist and
+none of them is multicolour (no `multi_intensity`), it lists them as one
+synthetic device `rgb:<suffix>`, labelled "RGB group — <suffix>".
+
+Selecting it and saving makes the daemon drive all three, writing a separate
+`brightness` per channel for the chosen colour:
+
+| Colour | Red | Green | Blue |
+| --- | --- | --- | --- |
+| `white` | 255 | 255 | 255 |
+| `red` | 255 | 0 | 0 |
+| `green` | 0 | 255 | 0 |
+| `blue` | 0 | 0 | 255 |
+| `yellow` | 255 | 255 | 0 |
+| `purple` | 255 | 0 | 255 |
+
+Each LED's `brightness` is `max_brightness × brightness% × channel intensity`,
+and a channel the colour leaves dark is switched off outright (`trigger` set to
+`none`, `brightness` to 0): a blinking channel that is "off" for half of every
+cycle would still contribute to the mixture, tinting white with red or blue. The
+mixing is therefore not done by the kernel — it is three LEDs at three different
+brightnesses seen as one. That is also why the colour row only appears for
+devices that can mix: a multicolour LED, or a group.
+
+The synthetic name is not a kernel LED; it exists only in the page and the
+configuration. Its settings are stored like any other LED's, under the prefix the
+transliteration gives, `rgb_system`.
+
+### `auto` restores the kernel's state from boot
+
+`auto` means handing the LED back to the kernel, and the only state this daemon
+can honestly restore is the one the kernel itself left at boot. So before it
+writes anything — on the first start after each boot — it records every writable
+LED's `trigger`, `brightness`, `delay_on`/`delay_off` and `multi_intensity` in
+`/tmp/.ledfancontrol-defaults/`; `auto` then restores that snapshot. The snapshot
+only fills in missing entries, so an ordinary restart (every Save & Apply
+restarts the daemon) never mistakes the daemon's own settings for "defaults". With
+no snapshot it writes nothing rather than inventing a state.
+
+The earlier implementation guessed instead: it picked the first trigger in the
+list that was neither `none` nor the current one, and set brightness to maximum.
+On a board whose LEDs have no default trigger (the reference board is one — the
+device tree has `blue:system` on, `green`/`red` off, and no
+`linux,default-trigger`), that meant `auto` *introduced* blinking; and because
+the current value was excluded from the choice, every restart flipped between
+`timer` and `heartbeat`. That is why the three LEDs in `auto` looked like they
+were alternating colours: each was blinking to its own timer, with no phase
+shared between them.
+
 
 ## LED effects (vendor backend)
 

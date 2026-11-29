@@ -555,9 +555,11 @@ return view.extend({
 				o = s.option(form.ListValue, desc.ledDeviceKey, _('LED'));
 
 				desc.ledDevices.forEach(function(l) {
-					o.value(l.name, l.multicolor
-						? l.name + ' — ' + _('multicolour')
-						: l.name);
+					o.value(l.name, l.label
+						? l.label
+						: (l.multicolor
+							? l.name + ' — ' + _('multicolour')
+							: l.name));
 				});
 
 				o.default = '';
@@ -605,19 +607,40 @@ return view.extend({
 					o.value(c.value, c.label);
 				});
 				o.default = desc.colours[0].value;
+
+				/*
+				 * The colour row follows the device as well as the mode and the
+				 * effect. On a board whose list contains both an RGB group and
+				 * a plain indicator, offering a colour for the indicator would
+				 * be a control that does nothing: a monochrome channel has no
+				 * colour to mix. Devices that can mix one are the multicolour
+				 * LEDs and the rgbGroups() the sysfs descriptor builds. A
+				 * backend without a device list has no such split and keeps the
+				 * old two-key dependency.
+				 */
+				var colourDevices = (desc.ledDeviceKey ? desc.ledDevices : [])
+					.filter(function(l) { return l.multicolor; });
+
 				desc.effects.forEach(function(e) {
 					if (!e.colour)
 						return;
 
-					/*
-					 * Built rather than written as a literal, because both keys
-					 * belong to the backend rather than to this file.
-					 */
-					var dep = {};
+					var targets = colourDevices.length ? colourDevices : [ null ];
 
-					dep[desc.ledModeKey] = 'manual';
-					dep[desc.ledEffectKey] = e.value;
-					o.depends(dep);
+					targets.forEach(function(l) {
+						/*
+						 * Built rather than written as a literal, because both
+						 * keys belong to the backend rather than to this file.
+						 */
+						var dep = {};
+
+						dep[desc.ledModeKey] = 'manual';
+						dep[desc.ledEffectKey] = e.value;
+						if (l)
+							dep[desc.ledDeviceKey] = l.name;
+
+						o.depends(dep);
+					});
 				});
 
 				/*

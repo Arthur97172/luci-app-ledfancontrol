@@ -168,62 +168,238 @@ led_pct() {
 	printf '%s\n' "$(( (level * 100 + maxb / 2) / maxb ))"
 }
 
-apply_led() {
-	local dir maxb level
+# ---------------------------------------------------------------------------
+# the state auto mode restores
+# ---------------------------------------------------------------------------
+
+# Auto mode means "the kernel's own state", and the only state this daemon can
+# honestly restore is the one the kernel had when the daemon first ran after a
+# boot. So that state is captured before the first apply, once per boot.
+#
+# The old implementation guessed instead: it picked the first trigger listed
+# that was neither `none` nor the current one, and set brightness to maximum.
+# On a board whose LEDs have no default trigger - deliberately resting, like
+# the SBC this was written against - that meant auto *introduced* blinking,
+# and because the current trigger was excluded from the choice, every restart
+# (and every Save & Apply restarts the daemon) flipped it between timer and
+# heartbeat. Neither is the kernel's default.
+#
+# /tmp is the right place: the values describe this boot. After a reboot the
+# kernel applies the device tree's default-state again, and the cache must be
+# taken anew rather than carried across.
+DEFAULTS_DIR=/tmp/.ledfancontrol-defaults
+
+# The bracketed entry in a trigger list, or empty.
+current_trigger() {
+	sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$1" 2>/dev/null
+}
+
+# Record the state of every LED the daemon could drive, once per boot.
+#
+# Only files that do not exist yet are written, so a manual configuration
+# applied by an earlier start is never captured as "the default": the first
+# start happens before apply_led(), while the LEDs still show the kernel's
+# state.
+capture_defaults() {
+	local d name file trigger brightness delay_on delay_off mi
+
+	mkdir -p "$DEFAULTS_DIR" 2>/dev/null || return 0
+
+	for d in "$LED_ROOT"/*; do
+		[ -w "$d/brightness" ] || continue
+
+		name="${d##*/}"
+		file="$DEFAULTS_DIR/$(printf '%s' "$name" | tr -c 'A-Za-z0-9_' '_')"
+		[ -e "$file" ] && continue
+
+		trigger="$(current_trigger "$d/trigger")"
+		brightness="$(cat "$d/brightness" 2>/dev/null)"
+		delay_on="$(cat "$d/delay_on" 2>/dev/null)"
+		delay_off="$(cat "$d/delay_off" 2>/dev/null)"
+		mi="$(cat "$d/multi_intensity" 2>/dev/null)"
+
+		{
+			printf 'trigger=%s\n' "$trigger"
+			printf 'brightness=%s\n' "$brightness"
+			printf 'delay_on=%s\n' "$delay_on"
+			printf 'delay_off=%s\n' "$delay_off"
+			printf 'multi_intensity=%s\n' "$mi"
+		} > "$file" 2>/dev/null
+	done
+}
+
+# Put one LED back into the state capture_defaults() recorded.
+#
+# Returns non-zero when nothing was recorded, in which case the caller leaves
+# the LED alone: inventing a state is worse than touching nothing.
+restore_default() {
+	local dir="$1" file name key value
+	local trigger='' brightness='' delay_on='' delay_off='' mi=''
+
+	[ -d "$dir" ] || return 1
+
+	name="${dir##*/}"
+	file="$DEFAULTS_DIR/$(printf '%s' "$name" | tr -c 'A-Za-z0-9_' '_')"
+	[ -r "$file" ] || return 1
+
+	while IFS='=' read -r key value; do
+		case "$key" in
+			trigger)         trigger="$value" ;;
+			brightness)      brightness="$value" ;;
+			delay_on)        delay_on="$value" ;;
+			delay_off)       delay_off="$value" ;;
+			multi_intensity) mi="$value" ;;
+		esac
+	done < "$file"
+
+	# The cache is written by us, but a value that is not a trigger name would
+	# be rejected by the kernel and leave the LED in whatever state it was in;
+	# `none` is the only safe reading of a damaged line.
+	case "$trigger" in
+		''|*[!A-Za-z0-9_-]*) trigger='none' ;;
+	esac
+	case "$brightness" in
+		''|*[!0-9]*) brightness='' ;;
+	esac
+
+	# The timer trigger is the one whose delays are part of its state; its
+	# delay attributes only exist while it is the active trigger, so trigger
+	# first and delays after.
+	if [ "$trigger" = 'timer' ]; then
+		echo timer > "$dir/trigger" 2>/dev/null
+		case "$delay_on" in
+			''|*[!0-9]*) ;;
+			*) echo "$delay_on" > "$dir/delay_on" 2>/dev/null ;;
+		esac
+		case "$delay_off" in
+			''|*[!0-9]*) ;;
+			*) echo "$delay_off" > "$dir/delay_off" 2>/dev/null ;;
+		esac
+	else
+		echo "$trigger" > "$dir/trigger" 2>/dev/null
+	fi
+
+	[ -n "$brightness" ] && echo "$brightness" > "$dir/brightness" 2>/dev/null
+
+	if [ -n "$mi" ] && [ -w "$dir/multi_intensity" ]; then
+		printf '%s\n' "$mi" > "$dir/multi_intensity" 2>/dev/null
+	fi
+
+	return 0
+}
+
+# What `brightness` currently says, as a percentage of max_brightness.
+led_live_pct() {
+	local dir="$1" maxb level
+
+	maxb="$(cat "$dir/max_brightness" 2>/dev/null)"
+	case "$maxb" in ''|*[!0-9]*) maxb=255 ;; esac
+	[ "$maxb" -gt 0 ] || maxb=255
+
+	level="$(cat "$dir/brightness" 2>/dev/null)"
+	case "$level" in ''|*[!0-9]*) level=0 ;; esac
+
+	led_pct "$level" "$maxb"
+}
+
+# ---------------------------------------------------------------------------
+# applying the settings
+# ---------------------------------------------------------------------------
+
+# The intensity of one channel for the configured colour, 0..255.
+#
+# The RGB group is built from three monochrome LEDs, so a colour is expressed
+# by giving each channel its own brightness rather than by writing a
+# multi_intensity triple.
+rgb_chan() {
+	case "$led_color" in
+		red)    case "$1" in red) echo 255 ;; *) echo 0 ;; esac ;;
+		green)  case "$1" in green) echo 255 ;; *) echo 0 ;; esac ;;
+		blue)   case "$1" in blue) echo 255 ;; *) echo 0 ;; esac ;;
+		yellow) case "$1" in red|green) echo 255 ;; *) echo 0 ;; esac ;;
+		purple) case "$1" in red|blue) echo 255 ;; *) echo 0 ;; esac ;;
+		white)  echo 255 ;;
+		*)      echo 255 ;;
+	esac
+}
+
+# Apply one setting set to all three channels of an RGB group.
+#
+# `rgb:<suffix>` is the page's synthetic name for red:<suffix>,
+# green:<suffix> and blue:<suffix>; it is not a kernel LED, which is why it is
+# expanded here rather than looked up as a directory. A channel the colour
+# leaves dark is switched off outright - a timer trigger on a zero-brightness
+# channel would only add an off-phase flicker of that colour to the mixture.
+apply_rgb_group() {
+	local suffix="$1" channel dir maxb intensity level pct best=0
+
+	for channel in red green blue; do
+		dir="$LED_ROOT/$channel:$suffix"
+		[ -d "$dir" ] || continue
+		[ -w "$dir/brightness" ] || continue
+
+		case "$led_mode" in
+			off)
+				echo none > "$dir/trigger" 2>/dev/null
+				echo 0 > "$dir/brightness" 2>/dev/null
+				continue
+				;;
+			auto)
+				restore_default "$dir"
+				pct="$(led_live_pct "$dir")"
+				[ "$pct" -gt "$best" ] && best="$pct"
+				continue
+				;;
+		esac
+
+		maxb="$(cat "$dir/max_brightness" 2>/dev/null)"
+		case "$maxb" in ''|*[!0-9]*) maxb=255 ;; esac
+		[ "$maxb" -gt 0 ] || maxb=255
+
+		intensity="$(rgb_chan "$channel")"
+		level=$(( (maxb * led_bright * intensity + 5000) / 10000 ))
+
+		if [ "$level" -le 0 ]; then
+			echo none > "$dir/trigger" 2>/dev/null
+			echo 0 > "$dir/brightness" 2>/dev/null
+			continue
+		fi
+
+		# Trigger before brightness: switching triggers resets the LED, and
+		# the timer trigger needs a non-zero brightness to show anything.
+		case "$led_effect" in
+			blink)
+				echo timer > "$dir/trigger" 2>/dev/null
+				echo 500 > "$dir/delay_on" 2>/dev/null
+				echo 500 > "$dir/delay_off" 2>/dev/null
+				;;
+			*)
+				echo none > "$dir/trigger" 2>/dev/null
+				;;
+		esac
+
+		echo "$level" > "$dir/brightness" 2>/dev/null
+	done
 
 	case "$led_mode" in
-		auto) led_state='auto' ;;
-		*)    led_state='off' ;;
+		auto)
+			led_state='auto'
+			led_bright_pct="$best"
+			;;
+		off)
+			led_state='off'
+			led_bright_pct=0
+			;;
+		*)
+			led_state="${led_color}_${led_effect}"
+			led_bright_pct="$led_bright"
+			;;
 	esac
+}
 
-	[ -n "$led_device" ] || return 0
-
-	# The device name comes from UCI and is used as a path component. It is
-	# written through LuCI by root and picked from a list of what the kernel
-	# actually has, but it is still checked here: a stray slash or a leading dot
-	# would otherwise let the setting address a path outside /sys/class/leds.
-	case "$led_device" in
-		*/*|.*|'') return 0 ;;
-	esac
-
-	dir="$LED_ROOT/$led_device"
-	[ -d "$dir" ] || return 0
-
-	if [ "$led_mode" = 'off' ]; then
-		echo none > "$dir/trigger" 2>/dev/null
-		echo 0 > "$dir/brightness" 2>/dev/null
-		led_bright_pct=0
-		return 0
-	fi
-
-	if [ "$led_mode" = 'auto' ]; then
-		led_state='auto'
-		# Restore kernel control: clear daemon's trigger/brightness settings.
-		# We don't know the kernel's original trigger, so we try to pick a sensible
-		# default: the first trigger listed for this LED that is not 'none'.
-		# This is a heuristic for boards like airoha/an7581 where the system RGB
-		# LED is normally driven by a kernel trigger.
-		if [ -r "$dir/trigger" ]; then
-			# Get list of available triggers, strip the bracketed current one
-			triggers=$(cat "$dir/trigger")
-			# Pick first trigger name that is not 'none' and not bracketed
-			first=$(echo "$triggers" | awk '{for(i=1;i<=NF;i++) if($i!~/\[.*\]/ && $i!="none") {print $i; exit}}')
-			if [ -z "$first" ]; then
-				# Fallback to first word
-				first=$(echo "$triggers" | awk '{print $1}')
-			fi
-			[ -n "$first" ] && echo "$first" > "$dir/trigger" 2>/dev/null
-		fi
-		# Restore brightness to max so a trigger can actually show
-		if [ -r "$dir/max_brightness" ]; then
-			maxb=$(cat "$dir/max_brightness")
-			case "$maxb" in ''|*[!0-9]*) maxb=255 ;; esac
-			[ "$maxb" -gt 0 ] || maxb=255
-			echo "$maxb" > "$dir/brightness" 2>/dev/null
-			led_bright_pct=100
-		fi
-		return 0
-	fi
+# Apply the configured mode, effect, colour and brightness to one LED.
+apply_one_led() {
+	local dir="$1" maxb level
 
 	maxb="$(cat "$dir/max_brightness" 2>/dev/null)"
 	case "$maxb" in ''|*[!0-9]*) maxb=255 ;; esac
@@ -253,6 +429,57 @@ apply_led() {
 	led_bright_pct="$(led_pct "$level" "$maxb")"
 
 	led_state="${led_color}_${led_effect}"
+}
+
+apply_led() {
+	local dir
+
+	case "$led_mode" in
+		auto) led_state='auto' ;;
+		*)    led_state='off' ;;
+	esac
+
+	[ -n "$led_device" ] || return 0
+
+	# The page's RGB group is a synthetic name, not a kernel LED; expand it
+	# before the path check below, which would otherwise look for a directory
+	# that does not exist.
+	case "$led_device" in
+		rgb:*)
+			apply_rgb_group "${led_device#rgb:}"
+			return 0
+			;;
+	esac
+
+	# The device name comes from UCI and is used as a path component. It is
+	# written through LuCI by root and picked from a list of what the kernel
+	# actually has, but it is still checked here: a stray slash or a leading dot
+	# would otherwise let the setting address a path outside /sys/class/leds.
+	case "$led_device" in
+		*/*|.*|'') return 0 ;;
+	esac
+
+	dir="$LED_ROOT/$led_device"
+	[ -d "$dir" ] || return 0
+
+	if [ "$led_mode" = 'off' ]; then
+		echo none > "$dir/trigger" 2>/dev/null
+		echo 0 > "$dir/brightness" 2>/dev/null
+		led_bright_pct=0
+		return 0
+	fi
+
+	if [ "$led_mode" = 'auto' ]; then
+		led_state='auto'
+		if restore_default "$dir"; then
+			led_bright_pct="$(led_live_pct "$dir")"
+		else
+			led_bright_pct="$led_bright"
+		fi
+		return 0
+	fi
+
+	apply_one_led "$dir"
 	return 0
 }
 
@@ -472,6 +699,12 @@ target_pwm=0
 pwm255=0
 hottest=0
 thermal_state=0
+
+# Snapshot the kernel's own LED state before the first apply touches anything;
+# this is what auto mode restores. The snapshot is per boot and only fills in
+# missing entries, so a restart keeps the state captured by the boot's first
+# start rather than recording the daemon's own settings as "defaults".
+capture_defaults
 
 apply_led
 

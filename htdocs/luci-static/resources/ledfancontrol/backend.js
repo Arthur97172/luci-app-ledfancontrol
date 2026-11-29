@@ -238,6 +238,87 @@ function zoneIndex(name) {
 }
 
 /*
+ * The plain name of a trigger, with the brackets the kernel puts around the
+ * current one removed.
+ *
+ * The capabilities reply copies the words of /sys/class/leds/<led>/trigger, and
+ * the active trigger is spelled "[timer]" there. Comparing against "timer"
+ * without stripping the brackets would only match while some *other* trigger
+ * is active, which is exactly backwards.
+ */
+function triggerName(t) {
+	return String(t || '').replace(/^\[|\]$/g, '');
+}
+
+/*
+ * Group the three monochrome channels of one RGB LED into a single entry.
+ *
+ * An RGB indicator is often published by the kernel as three separate LEDs -
+ * red:X, green:X and blue:X - even though the board drives them as one lamp.
+ * Treated as three independent entries they can only take turns: `device`
+ * names one LED, so a save applies one channel and leaves the other two as
+ * they were, and a colour means nothing on a monochrome channel anyway.
+ *
+ * The synthetic `rgb:X` entry below makes the three channels one device whose
+ * colour and brightness the daemon mixes across them. The individual channels
+ * stay in the list, for anyone who wants to drive one by hand; choosing the
+ * group is what reproduces the single RGB lamp.
+ *
+ * Only monochrome channels are grouped. A channel that already mixes its own
+ * colour through multi_intensity has a different model, and writing its
+ * brightness would not mean the same thing.
+ */
+function rgbGroups(leds) {
+	var byName = {};
+	var groups = [];
+	var seen = {};
+
+	leds.forEach(function(l) {
+		byName[l.name] = l;
+	});
+
+	leds.forEach(function(l) {
+		var m = /^red:(.+)$/.exec(l.name);
+		var suffix, g, b, gTriggers, bTriggers;
+
+		if (!m)
+			return;
+
+		suffix = m[1];
+		g = byName['green:' + suffix];
+		b = byName['blue:' + suffix];
+
+		if (!g || !b || seen[suffix])
+			return;
+
+		if (l.multicolor || g.multicolor || b.multicolor)
+			return;
+
+		seen[suffix] = true;
+
+		/*
+		 * The triggers all three channels implement; a group can only use
+		 * those. The group's own `triggers` is not consulted by the form so
+		 * far, but reporting it keeps the entry the same shape as a LED's.
+		 */
+		gTriggers = (g.triggers || []).map(triggerName);
+		bTriggers = (b.triggers || []).map(triggerName);
+
+		groups.push({
+			name: 'rgb:' + suffix,
+			label: _('RGB group') + ' — ' + suffix,
+			multicolor: true,
+			rgb: [ l.name, g.name, b.name ],
+			triggers: (l.triggers || []).map(triggerName).filter(function(t) {
+				return gTriggers.indexOf(t) >= 0 && bTriggers.indexOf(t) >= 0;
+			})
+		});
+	});
+
+	return groups;
+}
+
+/*
  * Build the sysfs descriptor from what the device reported.
  *
  * Everything board-specific arrives in `caps` - the LED names, whether a LED
@@ -256,10 +337,13 @@ function buildSysfs(caps) {
 	var hwmon = (caps && caps.hwmon) || [];
 	var thermal = (caps && caps.thermal) || [];
 
+	var groups = rgbGroups(leds);
+	var devices = groups.concat(leds);
+
 	var fans = hwmon.filter(function(h) { return h.pwm; });
 	var anyMulticolour = leds.some(function(l) { return l.multicolor; });
 	var anyTimer = leds.some(function(l) {
-		return (l.triggers || []).indexOf('timer') >= 0;
+		return (l.triggers || []).map(triggerName).indexOf('timer') >= 0;
 	});
 
 	if (!leds.length && !fans.length)
@@ -310,10 +394,12 @@ function buildSysfs(caps) {
 		fanModeKey:    'mode',
 
 		/*
-		 * Auto mode means leaving the LED under kernel control - no trigger or
-		 * brightness is written by this daemon. That is the sensible default for
-		 * indicator LEDs on boards like airoha/an7581 where the kernel already
-		 * drives the system RGB LED with its own triggers.
+		 * Auto mode hands the LED back to the kernel: the trigger and brightness
+		 * it had when the system booted are restored, from a snapshot the daemon
+		 * takes before it applies anything. That is the sensible default for
+		 * indicator LEDs whose device tree already sets a default-state or a
+		 * default trigger, and it keeps the daemon out of the way of whatever
+		 * the kernel does with them afterwards.
 		 */
 		ledModes: [
 			{ value: 'auto',   label: _('Automatic (kernel default)') },
@@ -327,7 +413,7 @@ function buildSysfs(caps) {
 		],
 
 		ledDeviceKey: 'device',
-		ledDevices: leds,
+		ledDevices: devices,
 
 		/*
 		 * The LED settings are stored per LED rather than once for the whole
@@ -352,8 +438,14 @@ function buildSysfs(caps) {
 		hwmonKey: fans.length ? 'hwmon' : null,
 		fanDevices: fans,
 
-		/* A colour only exists where a LED can actually mix one. */
-		colours: anyMulticolour ? SYSFS_COLOURS : [],
+		/*
+		 * A colour only exists where a device can actually mix one: a
+		 * multicolour LED, or one of the rgbGroups() built from three
+		 * monochrome channels. The view narrows the option down to those
+		 * devices, because the same board may also list a plain indicator
+		 * whose colour would be ignored.
+		 */
+		colours: (anyMulticolour || groups.length) ? SYSFS_COLOURS : [],
 
 		effects: effects,
 
