@@ -319,7 +319,7 @@ white or yellow light means lighting several at once. The page recognises the
 pattern: when `red:<suffix>`, `green:<suffix>` and `blue:<suffix>` all exist and
 none of them is multicolour (no `multi_intensity`), it treats them as one
 synthetic device `rgb:<suffix>`, switched by a checkbox labelled
-"RGB group — <suffix>" at the top of the System RGB LED tab.
+"RGB light group" at the top of the System RGB LED tab.
 
 With the box clear the page behaves as before: the LED dropdown lists the
 individual mono LEDs, and the saved `device` is whichever one is selected. With
@@ -462,10 +462,11 @@ reports the duty cycle it wrote. Rendering "0 RPM" for a backend that never
 claimed to know the speed would be worse than not showing a speed.
 
 **The page draws it as bars.** Lighting uses the effective brightness and the fan
-the duty cycle, each with a progress bar and a caption. Temperature is a list
-instead: one line per sensor, the hottest first, with the kernel's name for the
-zone on the left, a thin bar mapping the reading onto 0–100 °C in the middle and
-the reading on the right; a row's bar turns amber at 60 °C and red at 80 °C. All
+the duty cycle, each with a progress bar and a caption. Temperature's hottest
+reading gets a bar of its own beside lighting and fan, and the remaining sensors
+are a list instead: one line per sensor, with the kernel's name for the zone on
+the left, a thin bar mapping the reading onto 0–100 °C in the middle and the
+reading on the right; a row's bar turns amber at 60 °C and red at 80 °C. All
 of it sits in a "Live status" tab and is refreshed every 3 seconds, including
 while another tab is selected.
 

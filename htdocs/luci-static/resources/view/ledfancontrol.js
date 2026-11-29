@@ -211,22 +211,43 @@ function renderStatus(desc, st) {
 		fan.push('PWM ' + pct(st.target_pwm) + '%');
 
 	/*
-	 * Temperature: one row per sensor. The bar maps that reading onto 0-100 °C
-	 * and takes the colour of its own tone, so a hot zone is visible as soon as
-	 * the list is, without reading every number. Sensors are listed in the
-	 * descriptor's order, which puts the hottest reading first.
+	 * Temperature: the hottest reading is promoted to a metric block of its
+	 * own, beside lighting and fan, so the one number that matters at a glance
+	 * carries the same weight as they do. It is picked by value rather than by
+	 * position: only the sysfs descriptor publishes a separate `hottest_c`
+	 * entry, while the vendor's list is just its zones. The remaining sensors
+	 * stay one row each, the bar mapping a reading onto 0-100 °C in its tone's
+	 * colour.
 	 */
 	var sensors = backend.sensors(desc, st);
+	var hottest = null, rest;
 
-	fill(e, [
-		E('div', { 'class': 'lfc-status' }, [
-			metric('led', _('Lighting'), pct(st.brightness_percent),
-				st.brightness_percent == null ? '--' : pct(st.brightness_percent) + '%',
-				ledHint, 'ok'),
-			metric('fan', _('Fan'), fanPercent, fanValue, fan.join(' · '), 'ok'),
-			tempList(sensors)
-		])
-	]);
+	sensors.forEach(function(sensor) {
+		var n = Number(sensor.value);
+
+		if (isFinite(n) && (!hottest || n > Number(hottest.value)))
+			hottest = sensor;
+	});
+
+	rest = sensors.filter(function(sensor) {
+		return sensor !== hottest;
+	});
+
+	var blocks = [
+		metric('led', _('Lighting'), pct(st.brightness_percent),
+			st.brightness_percent == null ? '--' : pct(st.brightness_percent) + '%',
+			ledHint, 'ok'),
+		metric('fan', _('Fan'), fanPercent, fanValue, fan.join(' · '), 'ok')
+	];
+
+	if (hottest)
+		blocks.push(metric('temp', hottest.label, pct(hottest.value),
+			sensorValue(hottest), null, toneOf(hottest.value)));
+
+	if (rest.length || !sensors.length)
+		blocks.push(tempList(rest));
+
+	fill(e, [ E('div', { 'class': 'lfc-status' }, blocks) ]);
 }
 
 /*
@@ -332,8 +353,15 @@ function addSectionSpacing() {
 		'  background: linear-gradient(90deg, #64b5f6, #1565c0);',
 		'  transition: width 0.4s ease;',
 		'}',
-		'.lfc-metric[data-metric="fan"] .lfc-fill {',
+		'.lfc-metric[data-metric="fan"] .lfc-fill,',
+		'.lfc-metric[data-metric="temp"] .lfc-fill {',
 		'  background: linear-gradient(90deg, #aed581, #2e7d32);',
+		'}',
+		'.lfc-metric[data-tone="warm"] .lfc-fill {',
+		'  background: linear-gradient(90deg, #ffe082, #f9a825);',
+		'}',
+		'.lfc-metric[data-tone="hot"] .lfc-fill {',
+		'  background: linear-gradient(90deg, #ef9a9a, #c62828);',
 		'}',
 		'.lfc-temps {',
 		'  display: flex;',
@@ -867,8 +895,13 @@ return view.extend({
 				 * only choice when the box was cleared.
 				 */
 				if (group && ledSingles.length) {
+					/*
+					 * The descriptor's own label spells out the kernel suffix
+					 * ("RGB group — system"), which means nothing to someone
+					 * reading the page; the checkbox speaks of what it does.
+					 */
 					groupOpt = s.option(form.Flag, RGB_GROUP_KEY,
-						group.label || _('RGB group'));
+						_('RGB light group'));
 					groupOpt.default = '0';
 					groupOpt.rmempty = false;
 
