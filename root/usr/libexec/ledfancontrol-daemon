@@ -357,7 +357,8 @@ apply_rgb_group() {
 		[ "$maxb" -gt 0 ] || maxb=255
 
 		intensity="$(rgb_chan "$channel")"
-		level=$(( (maxb * led_bright * intensity + 5000) / 10000 ))
+		# 100 (percent) * 255 (channel intensity) = 25500; half of it for rounding.
+		level=$(( (maxb * led_bright * intensity + 12750) / 25500 ))
 
 		if [ "$level" -le 0 ]; then
 			echo none > "$dir/trigger" 2>/dev/null
