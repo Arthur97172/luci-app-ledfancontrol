@@ -39,10 +39,12 @@ var STATUS_INTERVAL = 3;
 /*
  * Status bars.
  *
- * The three quantities the backend reports - how bright the LED is, how hard
- * the fan is working and how hot the board is - are each drawn as a labelled
- * bar. All three reduce to a percentage, so one shape serves them all; the
- * metric name only picks the colour, through the stylesheet added in
+ * How bright the LED is and how hard the fan is working are each drawn as a
+ * labelled bar. The temperature is a list of thin bars, one per sensor: a board
+ * can have a dozen thermal zones, and stacking full-width bars for them would
+ * bury the two settings the page exists for. Every reading reduces to a
+ * percentage of 100, so one fill shape serves them all; the metric name and
+ * tone only pick the colour, through the stylesheet added in
  * addSectionSpacing().
  *
  * The bar is plain elements rather than a native <progress>, whose appearance
@@ -58,9 +60,20 @@ function pct(value) {
 	return Math.max(0, Math.min(100, Math.round(n)));
 }
 
-function fmt(sensor) {
-	return sensor.label + ': ' + sensor.value +
+function sensorValue(sensor) {
+	var n = Number(sensor.value);
+
+	return (isFinite(n) ? Math.round(n) : sensor.value) +
 		(sensor.unit ? ' ' + sensor.unit : '');
+}
+
+function toneOf(value) {
+	var n = Number(value);
+
+	if (!isFinite(n))
+		return 'ok';
+
+	return n >= 80 ? 'hot' : (n >= 60 ? 'warm' : 'ok');
 }
 
 function metric(name, label, percent, value, hint, tone) {
@@ -83,6 +96,39 @@ function metric(name, label, percent, value, hint, tone) {
 		children.push(E('div', { 'class': 'lfc-hint' }, hint));
 
 	return E('div', { 'class': 'lfc-metric', 'data-metric': name, 'data-tone': tone }, children);
+}
+
+/*
+ * One sensor, one line: the kernel's name for the zone on the left, a thin bar
+ * in the middle and the reading on the right. The label column has a fixed
+ * width so the bars of consecutive rows line up.
+ */
+function tempRow(sensor) {
+	var percent = pct(sensor.value);
+
+	return E('div', { 'class': 'lfc-row', 'data-tone': toneOf(sensor.value) }, [
+		E('span', { 'class': 'lfc-row-label' }, sensor.label),
+		E('div', {
+			'class': 'lfc-track',
+			'role': 'progressbar',
+			'aria-label': sensor.label,
+			'aria-valuemin': '0',
+			'aria-valuemax': '100',
+			'aria-valuenow': String(percent)
+		}, E('div', { 'class': 'lfc-fill', 'style': 'width:' + percent + '%' })),
+		E('span', { 'class': 'lfc-row-value' }, sensorValue(sensor))
+	]);
+}
+
+function tempList(sensors) {
+	var children = [ E('div', { 'class': 'lfc-group-title' }, _('Temperature')) ];
+
+	if (sensors.length)
+		children.push(E('div', { 'class': 'lfc-rows' }, sensors.map(tempRow)));
+	else
+		children.push(E('div', { 'class': 'lfc-hint' }, _('No readable sensors.')));
+
+	return E('div', { 'class': 'lfc-temps' }, children);
 }
 
 function fill(node, children) {
@@ -165,19 +211,12 @@ function renderStatus(desc, st) {
 		fan.push('PWM ' + pct(st.target_pwm) + '%');
 
 	/*
-	 * Temperature: the bar maps the hottest reading onto 0-100 °C, and its
-	 * colour changes as the board warms, so the bar also reads as a gauge. The
-	 * full sensor list stays as the caption - the field names are the kernel's
-	 * and are more useful than a second bar per zone.
+	 * Temperature: one row per sensor. The bar maps that reading onto 0-100 °C
+	 * and takes the colour of its own tone, so a hot zone is visible as soon as
+	 * the list is, without reading every number. Sensors are listed in the
+	 * descriptor's order, which puts the hottest reading first.
 	 */
 	var sensors = backend.sensors(desc, st);
-	var raw = st.sensors || {};
-	var hottest = raw.hottest_c != null ? Number(raw.hottest_c) : NaN;
-
-	if (!isFinite(hottest) && sensors.length)
-		hottest = Number(sensors[0].value);
-
-	var tone = !isFinite(hottest) ? 'ok' : (hottest >= 80 ? 'hot' : (hottest >= 60 ? 'warm' : 'ok'));
 
 	fill(e, [
 		E('div', { 'class': 'lfc-status' }, [
@@ -185,10 +224,7 @@ function renderStatus(desc, st) {
 				st.brightness_percent == null ? '--' : pct(st.brightness_percent) + '%',
 				ledHint, 'ok'),
 			metric('fan', _('Fan'), fanPercent, fanValue, fan.join(' · '), 'ok'),
-			metric('temp', _('Temperature'), isFinite(hottest) ? pct(hottest) : 0,
-				isFinite(hottest) ? Math.round(hottest) + ' °C' : '--',
-				sensors.length ? sensors.map(fmt).join(' · ') : _('No readable sensors.'),
-				tone)
+			tempList(sensors)
 		])
 	]);
 }
@@ -299,13 +335,43 @@ function addSectionSpacing() {
 		'.lfc-metric[data-metric="fan"] .lfc-fill {',
 		'  background: linear-gradient(90deg, #aed581, #2e7d32);',
 		'}',
-		'.lfc-metric[data-metric="temp"] .lfc-fill {',
+		'.lfc-temps {',
+		'  display: flex;',
+		'  flex-direction: column;',
+		'  gap: 0.6rem;',
+		'}',
+		'.lfc-group-title { font-weight: 600; }',
+		'.lfc-rows {',
+		'  display: flex;',
+		'  flex-direction: column;',
+		'  gap: 0.55rem;',
+		'}',
+		'.lfc-row {',
+		'  display: grid;',
+		'  grid-template-columns: 9em minmax(0, 1fr) auto;',
+		'  align-items: center;',
+		'  gap: 0.75rem;',
+		'}',
+		'.lfc-row-label {',
+		'  font-size: 0.92em;',
+		'  overflow-wrap: anywhere;',
+		'}',
+		'.lfc-row-value {',
+		'  font-size: 0.92em;',
+		'  font-variant-numeric: tabular-nums;',
+		'  white-space: nowrap;',
+		'}',
+		'.lfc-row .lfc-track {',
+		'  margin-top: 0;',
+		'  height: 8px;',
+		'}',
+		'.lfc-row .lfc-fill {',
 		'  background: linear-gradient(90deg, #aed581, #2e7d32);',
 		'}',
-		'.lfc-metric[data-metric="temp"][data-tone="warm"] .lfc-fill {',
+		'.lfc-row[data-tone="warm"] .lfc-fill {',
 		'  background: linear-gradient(90deg, #ffe082, #f9a825);',
 		'}',
-		'.lfc-metric[data-metric="temp"][data-tone="hot"] .lfc-fill {',
+		'.lfc-row[data-tone="hot"] .lfc-fill {',
 		'  background: linear-gradient(90deg, #ef9a9a, #c62828);',
 		'}',
 		'.lfc-hint {',

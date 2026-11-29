@@ -452,11 +452,13 @@ vendor backend has a tachometer and reports RPM; the generic one has none and
 reports the duty cycle it wrote. Rendering "0 RPM" for a backend that never
 claimed to know the speed would be worse than not showing a speed.
 
-**The page draws it as bars.** Lighting uses the effective brightness, the fan
-the duty cycle and the temperature the hottest reading (mapped onto 0–100 °C
-across the bar), each with a progress bar and a caption, in a "Live status" tab;
-the temperature bar turns amber at 60 °C and red at 80 °C. The document is
-refreshed every 3 seconds, including while another tab is selected.
+**The page draws it as bars.** Lighting uses the effective brightness and the fan
+the duty cycle, each with a progress bar and a caption. Temperature is a list
+instead: one line per sensor, the hottest first, with the kernel's name for the
+zone on the left, a thin bar mapping the reading onto 0–100 °C in the middle and
+the reading on the right; a row's bar turns amber at 60 °C and red at 80 °C. All
+of it sits in a "Live status" tab and is refreshed every 3 seconds, including
+while another tab is selected.
 
 **The brightness reported is the effective one, not the configured one.**
 `brightness_percent` is the LED's actual brightness as a percentage of its own
