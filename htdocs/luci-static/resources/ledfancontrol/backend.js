@@ -352,13 +352,14 @@ function buildSysfs(caps) {
 	var effects = [ { value: 'on', label: _('Solid on'), colour: true } ];
 
 	/*
-	 * Blinking is the kernel's `timer` trigger, which not every LED implements.
-	 * The test is whether *any* LED has it rather than the selected one,
-	 * because which LED is selected is not known until the form is filled in;
-	 * a LED without it falls back to a steady light, and the status box reports
-	 * what was actually applied.
+	 * Blinking is the kernel's `timer` trigger, which not every LED implements;
+	 * an RGB group does not need it, because the daemon switches its channels
+	 * itself. The test is whether *any* device offers it rather than the
+	 * selected one, because which LED is selected is not known until the form
+	 * is filled in; a LED without it falls back to a steady light, and the
+	 * status box reports what was actually applied.
 	 */
-	if (anyTimer)
+	if (anyTimer || groups.length)
 		effects.push({ value: 'blink', label: _('Blinking'), colour: true });
 
 	var sensors = thermal.slice().sort(function(a, b) {

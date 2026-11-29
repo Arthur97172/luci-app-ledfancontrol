@@ -340,6 +340,13 @@ mixing is therefore not done by the kernel — it is three LEDs at three differe
 brightnesses seen as one. That is also why the colour row only appears for
 devices that can mix: a multicolour LED, or a group.
 
+Blinking is switched by the daemon too for a group: all active channels are
+written bright and dark together, and the kernel's `timer` trigger is not used.
+The reason is practical — each LED has its own kernel timer, and on the
+reference board the three measured phases did not agree (a "white blink" showed
+red, then cyan, then white). A single LED still uses the kernel trigger; it has
+only one colour, so the phase does not matter there.
+
 The synthetic name is not a kernel LED; it exists only in the page and the
 configuration. Its settings are stored like any other LED's, under the prefix the
 transliteration gives, `rgb_system`.

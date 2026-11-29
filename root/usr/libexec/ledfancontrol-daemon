@@ -332,6 +332,7 @@ rgb_chan() {
 # channel would only add an off-phase flicker of that colour to the mixture.
 apply_rgb_group() {
 	local suffix="$1" channel dir maxb intensity level pct best=0
+	local blink_dirs='' blink_levels=''
 
 	for channel in red green blue; do
 		dir="$LED_ROOT/$channel:$suffix"
@@ -366,21 +367,24 @@ apply_rgb_group() {
 			continue
 		fi
 
-		# Trigger before brightness: switching triggers resets the LED, and
-		# the timer trigger needs a non-zero brightness to show anything.
-		case "$led_effect" in
-			blink)
-				echo timer > "$dir/trigger" 2>/dev/null
-				echo 500 > "$dir/delay_on" 2>/dev/null
-				echo 500 > "$dir/delay_off" 2>/dev/null
-				;;
-			*)
-				echo none > "$dir/trigger" 2>/dev/null
-				;;
-		esac
-
+		echo none > "$dir/trigger" 2>/dev/null
 		echo "$level" > "$dir/brightness" 2>/dev/null
+
+		# Blinking is done by the main loop, not by the timer trigger: three
+		# separate kernel timers do not keep the same phase (measured on the
+		# reference board: white blink shows as red, then cyan, then white),
+		# and a group whose channels blink out of step is not a white blink at
+		# all. The loop switches all of them together.
+		if [ "$led_effect" = 'blink' ]; then
+			blink_dirs="$blink_dirs $dir"
+			blink_levels="$blink_levels $level"
+		fi
 	done
+
+	if [ -n "$blink_dirs" ]; then
+		BLINK_DIRS="$blink_dirs"
+		BLINK_LEVELS="$blink_levels"
+	fi
 
 	case "$led_mode" in
 		auto)
@@ -705,6 +709,17 @@ pwm255=0
 hottest=0
 thermal_state=0
 
+# Filled by apply_rgb_group() when the configured effect is blinking: the
+# channels it drives and the level each one is toggled to. Empty means no
+# userspace blinking.
+BLINK_DIRS=''
+BLINK_LEVELS=''
+blink_on=0
+
+# Counts one-second loop passes; the fan and the status document run every
+# INTERVAL of them, the way they used to run every INTERVAL seconds.
+tick=$(( INTERVAL - 1 ))
+
 # Snapshot the kernel's own LED state before the first apply touches anything;
 # this is what auto mode restores. The snapshot is per boot and only fills in
 # missing entries, so a restart keeps the state captured by the boot's first
@@ -739,6 +754,35 @@ else
 fi
 
 while :; do
+	# A blinking RGB group is switched here, all channels at once, rather
+	# than through the kernel's timer trigger - see apply_rgb_group(). The
+	# loop runs every second so the blink has a period even though busybox
+	# sleep(1) has no sub-second resolution on this target; the fan and the
+	# status document keep their own cadence via the tick below.
+	if [ -n "$BLINK_DIRS" ]; then
+		set -- $BLINK_LEVELS
+
+		if [ "$blink_on" = 1 ]; then
+			blink_on=0
+			for blink_dir in $BLINK_DIRS; do
+				echo 0 > "$blink_dir/brightness" 2>/dev/null
+			done
+		else
+			blink_on=1
+			for blink_dir in $BLINK_DIRS; do
+				echo "${1:-0}" > "$blink_dir/brightness" 2>/dev/null
+				shift
+			done
+		fi
+	fi
+
+	tick=$(( tick + 1 ))
+	if [ "$tick" -lt "$INTERVAL" ]; then
+		sleep 1
+		continue
+	fi
+	tick=0
+
 	hottest="$(max_temp_c)"
 
 	if [ -n "$FAN_DIR" ] && [ "$FAN_KERNEL" = 0 ]; then
@@ -797,5 +841,5 @@ while :; do
 
 	write_status
 
-	sleep "$INTERVAL"
+	sleep 1
 done
