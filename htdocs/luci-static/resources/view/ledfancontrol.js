@@ -14,7 +14,7 @@
  *
  *   - edit the UCI configuration that backend reads,
  *   - commit it, which restarts the backend through its procd reload trigger,
- *   - render the status document the backend publishes, as a live status box.
+ *   - render the status document the backend publishes, as a live status tab.
  *
  * Which backend, which config, which options exist at all, which effect
  * vocabulary and which speed range apply are all decided in
@@ -37,27 +37,71 @@
 var STATUS_INTERVAL = 3;
 
 /*
- * Escape a string for interpolation into innerHTML.
+ * Status bars.
  *
- * The status box is built as one HTML string, and most of what goes into it
- * comes from the device: the backend's own mode names, and the kernel's names
- * for its sensors. None of it is attacker-controlled in any realistic threat
- * model - it is all written by root-owned daemons and by kernel drivers - but
- * the page has no business interpreting it as markup either, and a thermal
- * zone whose type happened to contain a `<` would otherwise break the box.
+ * The three quantities the backend reports - how bright the LED is, how hard
+ * the fan is working and how hot the board is - are each drawn as a labelled
+ * bar. All three reduce to a percentage, so one shape serves them all; the
+ * metric name only picks the colour, through the stylesheet added in
+ * addSectionSpacing().
+ *
+ * The bar is plain elements rather than a native <progress>, whose appearance
+ * the themes style inconsistently, and it carries the ARIA progressbar role so
+ * it still describes itself to assistive technology.
  */
-function esc(s) {
-	return String(s === null || s === undefined ? '' : s)
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;');
+function pct(value) {
+	var n = Number(value);
+
+	if (!isFinite(n))
+		return 0;
+
+	return Math.max(0, Math.min(100, Math.round(n)));
 }
 
 function fmt(sensor) {
-	return esc(sensor.label) + ': ' + esc(sensor.value) +
-		(sensor.unit ? ' ' + esc(sensor.unit) : '');
+	return sensor.label + ': ' + sensor.value +
+		(sensor.unit ? ' ' + sensor.unit : '');
 }
 
+function metric(name, label, percent, value, hint, tone) {
+	var children = [
+		E('div', { 'class': 'lfc-head' }, [
+			E('span', { 'class': 'lfc-label' }, label),
+			E('span', { 'class': 'lfc-value' }, value)
+		]),
+		E('div', {
+			'class': 'lfc-track',
+			'role': 'progressbar',
+			'aria-label': label,
+			'aria-valuemin': '0',
+			'aria-valuemax': '100',
+			'aria-valuenow': String(percent)
+		}, E('div', { 'class': 'lfc-fill', 'style': 'width:' + percent + '%' }))
+	];
+
+	if (hint)
+		children.push(E('div', { 'class': 'lfc-hint' }, hint));
+
+	return E('div', { 'class': 'lfc-metric', 'data-metric': name, 'data-tone': tone }, children);
+}
+
+function fill(node, children) {
+	while (node.firstChild)
+		node.removeChild(node.firstChild);
+
+	children.forEach(function(child) {
+		if (child != null)
+			node.appendChild(child);
+	});
+}
+
+/*
+ * Render the backend's status document.
+ *
+ * Built as DOM rather than as an HTML string: most of what goes into it is the
+ * device's own vocabulary - the backend's mode names, the kernel's sensor names
+ * - and textContent keeps any of it from being read as markup.
+ */
 function renderStatus(desc, st) {
 	var e = document.getElementById('ledfancontrol_status');
 
@@ -73,50 +117,80 @@ function renderStatus(desc, st) {
 	 * fields still renders.
 	 */
 	if (!st || Object.keys(st).length === 0) {
-		e.innerHTML = '<em>' + _('The backend has not reported a status yet.') + '</em>';
+		fill(e, [E('em', {}, _('The backend has not reported a status yet.'))]);
 		return;
 	}
 
-	var sensors = backend.sensors(desc, st);
-	var temps = sensors.length
-		? sensors.map(fmt).join(' · ')
-		: '<em>' + _('No readable sensors.') + '</em>';
-
-	var line = function(label, value) {
-		return '<strong>' + esc(label) + ':</strong> ' + value + '<br />';
-	};
+	/* Lighting: the percentage is the bar, the LED and its mode the caption. */
+	var ledHint = [st.led, st.led_mode].filter(function(v) {
+		return v !== null && v !== undefined && v !== '';
+	}).join(' · ');
 
 	/*
-	 * The fan line is assembled from whichever fields the document actually
+	 * The fan block is assembled from whichever fields the document actually
 	 * carries, because the two backends measure different things: the vendor
 	 * daemon reads a tachometer and reports RPM, the generic one reports the
 	 * duty cycle it wrote, because most hwmon fan devices have no tachometer at
 	 * all. Rendering "0 RPM" for a backend that never claimed to know the speed
 	 * would be worse than not showing a speed.
 	 */
-	var fan = [];
+	var pwm255 = st.fan_pwm_0_255;
+	var fanPercent = st.target_pwm != null
+		? pct(st.target_pwm)
+		: (pwm255 != null ? pct(pwm255 * 100 / 255) : 0);
+	var fanValue, fan = [];
+
+	if (st.measured_rpm != null || st.target_rpm != null)
+		fanValue = (st.measured_rpm || 0) + ' RPM';
+	else if (st.target_pwm != null)
+		fanValue = pct(st.target_pwm) + '%';
+	else if (pwm255 != null)
+		fanValue = pwm255 + '/255';
+	else
+		fanValue = '--';
 
 	if (st.fan_mode != null)
-		fan.push(esc(st.fan_mode));
+		fan.push(st.fan_mode);
 
 	if (st.thermal_state != null)
-		fan.push(_('thermal state') + ' ' + esc(st.thermal_state));
+		fan.push(_('thermal state') + ' ' + st.thermal_state);
 
-	if (st.target_rpm != null || st.measured_rpm != null) {
+	if (st.target_rpm != null || st.measured_rpm != null)
 		fan.push(_('target') + ' ' + (st.target_rpm || 0) + ' RPM' +
 			', ' + _('measured') + ' ' + (st.measured_rpm || 0) + ' RPM');
-		fan.push('PWM ' + (st.fan_pwm_0_255 || 0) + '/255');
-	}
-	else if (st.target_pwm != null) {
-		fan.push(_('target') + ' ' + esc(st.target_pwm) + '%');
-	}
 
-	e.innerHTML =
-		line(_('Lighting'),
-			esc(st.led || '--') + ' (' + esc(st.led_mode || '--') + ', ' + _('brightness') + ' ' +
-			(st.brightness_percent == null ? '--' : esc(st.brightness_percent)) + '%)') +
-		line(_('Fan'), fan.length ? fan.join(', ') : '--') +
-		line(_('Temperature'), temps);
+	if (pwm255 != null)
+		fan.push('PWM ' + pwm255 + '/255');
+	else if (st.target_pwm != null)
+		fan.push('PWM ' + pct(st.target_pwm) + '%');
+
+	/*
+	 * Temperature: the bar maps the hottest reading onto 0-100 °C, and its
+	 * colour changes as the board warms, so the bar also reads as a gauge. The
+	 * full sensor list stays as the caption - the field names are the kernel's
+	 * and are more useful than a second bar per zone.
+	 */
+	var sensors = backend.sensors(desc, st);
+	var raw = st.sensors || {};
+	var hottest = raw.hottest_c != null ? Number(raw.hottest_c) : NaN;
+
+	if (!isFinite(hottest) && sensors.length)
+		hottest = Number(sensors[0].value);
+
+	var tone = !isFinite(hottest) ? 'ok' : (hottest >= 80 ? 'hot' : (hottest >= 60 ? 'warm' : 'ok'));
+
+	fill(e, [
+		E('div', { 'class': 'lfc-status' }, [
+			metric('led', _('Lighting'), pct(st.brightness_percent),
+				st.brightness_percent == null ? '--' : pct(st.brightness_percent) + '%',
+				ledHint, 'ok'),
+			metric('fan', _('Fan'), fanPercent, fanValue, fan.join(' · '), 'ok'),
+			metric('temp', _('Temperature'), isFinite(hottest) ? pct(hottest) : 0,
+				isFinite(hottest) ? Math.round(hottest) + ' °C' : '--',
+				sensors.length ? sensors.map(fmt).join(' · ') : _('No readable sensors.'),
+				tone)
+		])
+	]);
 }
 
 /*
@@ -177,8 +251,125 @@ function addSectionSpacing() {
 	if (document.getElementById('ledfancontrol-spacing'))
 		return;
 
-	document.head.appendChild(E('style', { 'id': 'ledfancontrol-spacing' },
-		'.cbi-map > .cbi-section > .cbi-section-node { padding-bottom: var(--field-gap, 1rem); }'));
+	document.head.appendChild(E('style', { 'id': 'ledfancontrol-spacing' }, [
+		/*
+		 * The sections now sit in tab panes, so the selector follows them one
+		 * level down; everything the paragraph above says still applies.
+		 */
+		'.cbi-map > .cbi-map-tabbed > .cbi-section > .cbi-section-node {',
+		'  padding-bottom: var(--field-gap, 1rem);',
+		'}',
+
+		/*
+		 * Status bars. The colours are literal rather than theme variables
+		 * because the two themes name their palette differently; these work on
+		 * both a light and a dark background, and the track is a translucent
+		 * grey that takes the page's own background through it.
+		 */
+		'.lfc-status {',
+		'  display: flex;',
+		'  flex-direction: column;',
+		'  gap: 1.15rem;',
+		'  padding: 0 var(--section-inset, 0);',
+		'}',
+		'.lfc-head {',
+		'  display: flex;',
+		'  align-items: baseline;',
+		'  justify-content: space-between;',
+		'  gap: 0.75rem;',
+		'}',
+		'.lfc-label { font-weight: 600; }',
+		'.lfc-value {',
+		'  font-variant-numeric: tabular-nums;',
+		'  white-space: nowrap;',
+		'}',
+		'.lfc-track {',
+		'  margin-top: 0.4rem;',
+		'  height: 10px;',
+		'  border-radius: 999px;',
+		'  background: rgba(128, 128, 128, 0.22);',
+		'  overflow: hidden;',
+		'}',
+		'.lfc-fill {',
+		'  height: 100%;',
+		'  border-radius: 999px;',
+		'  background: linear-gradient(90deg, #64b5f6, #1565c0);',
+		'  transition: width 0.4s ease;',
+		'}',
+		'.lfc-metric[data-metric="fan"] .lfc-fill {',
+		'  background: linear-gradient(90deg, #aed581, #2e7d32);',
+		'}',
+		'.lfc-metric[data-metric="temp"] .lfc-fill {',
+		'  background: linear-gradient(90deg, #aed581, #2e7d32);',
+		'}',
+		'.lfc-metric[data-metric="temp"][data-tone="warm"] .lfc-fill {',
+		'  background: linear-gradient(90deg, #ffe082, #f9a825);',
+		'}',
+		'.lfc-metric[data-metric="temp"][data-tone="hot"] .lfc-fill {',
+		'  background: linear-gradient(90deg, #ef9a9a, #c62828);',
+		'}',
+		'.lfc-hint {',
+		'  margin-top: 0.35rem;',
+		'  font-size: 0.85em;',
+		'  opacity: 0.72;',
+		'  word-break: break-word;',
+		'}'
+	].join('\n')));
+}
+
+/*
+ * Assemble the rendered map into tabs: one tab per configuration section, plus
+ * the live status tab.
+ *
+ * form.Map can tab itself, but a tabbed map is built from its sections alone,
+ * and the status is not a section - it renders data the daemon publishes rather
+ * than a configuration value. So the group is assembled here instead, carrying
+ * exactly the markup form.js produces when a map is tabbed: a div.cbi-map-tabbed
+ * holding panes that have data-tab and data-tab-title, with ui.tabs.initTabGroup()
+ * called afterwards to insert the menu above them.
+ *
+ * A section node becomes a pane as it stands. That is what a tabbed CBI map
+ * does too, and it matters in card themes: Argon draws a [data-tab-title] pane
+ * as a card, so wrapping a rendered section in another pane would nest one card
+ * inside another.
+ *
+ * It runs again after every map re-render - saving the form re-draws the map
+ * before the page reloads - and returns early when the group is already there.
+ */
+function decorateMap(mapEl, statusPane) {
+	var i, group, sections = [];
+
+	if (!mapEl)
+		return mapEl;
+
+	for (i = 0; i < mapEl.children.length; i++)
+		if (mapEl.children[i].classList.contains('cbi-map-tabbed'))
+			return mapEl;
+
+	for (i = 0; i < mapEl.children.length; i++)
+		if (mapEl.children[i].classList.contains('cbi-section'))
+			sections.push(mapEl.children[i]);
+
+	group = E('div', { 'class': 'cbi-map-tabbed' });
+
+	sections.forEach(function(sec, index) {
+		var inner = sec.querySelector('.cbi-section-node');
+		var heading = sec.querySelector('h3');
+		var name = inner ? inner.getAttribute('data-section-id') : null;
+
+		if (!name)
+			name = 'section' + index;
+
+		sec.setAttribute('data-tab', name);
+		sec.setAttribute('data-tab-title', heading ? heading.textContent : name);
+		group.appendChild(sec);
+	});
+
+	group.appendChild(statusPane);
+	mapEl.appendChild(group);
+	ui.tabs.initTabGroup(group.childNodes);
+
+	return mapEl;
 }
 
 function renderUnsupported(available) {
@@ -512,32 +703,35 @@ return view.extend({
 		ledState.map = m;
 
 		/*
-		 * The live status box is not a CBI section: it renders data the daemon
-		 * writes, not a configuration value, so it is built as plain DOM and
-		 * prepended to the rendered map below.
-		 *
-		 * The inner div carries cbi-map-descr, the class form.Map puts on the map
-		 * description - the sentence under the page title. That class is what
-		 * indents that sentence, and a bare div inside a cbi-section inherits
-		 * none of it: the theme pads the section's heading and its content
-		 * separately, and only the heading is padded, so the status lines used to
-		 * sit hard against the left edge while the description above them was
-		 * inset.
-		 *
-		 * cbi-section-descr is the native class for a description *inside* a
-		 * section and looks like the more obvious choice, but themes do not give
-		 * it the same inset as the map description - in Argon it is 1rem against
-		 * the description's 1.25rem - so the lines would stay visibly out of line
-		 * with the sentence they are compared against. Borrowing the map
-		 * description's class aligns the two by construction, in any theme,
-		 * rather than by a number that would have to be kept in step with each
-		 * theme's stylesheet.
+		 * The live status is its own tab, and the configuration sections each
+		 * get one. This pane is built here; the sections only exist after
+		 * m.render(), so the group is put together in decorateMap(). It carries
+		 * the same classes and attributes a CBI section node gets in a tabbed
+		 * map, because that is what both ui.tabs and the themes recognise.
 		 */
-		var status = E('div', { 'class': 'cbi-section' }, [
+		var statusPane = E('div', {
+			'class': 'cbi-section',
+			'data-tab': 'status',
+			'data-tab-title': _('Live status')
+		}, [
 			E('h3', {}, _('Live status')),
-			E('div', { 'class': 'cbi-map-descr', 'id': 'ledfancontrol_status' },
+			E('div', { 'class': 'cbi-section-node', 'id': 'ledfancontrol_status' },
 				E('em', {}, _('Reading…')))
 		]);
+
+		/*
+		 * Saving re-draws the map through renderContents(), which rebuilds the
+		 * map element from the sections alone and would drop the tab wrappers.
+		 * Decorate again, so the page never flashes back to the stacked layout
+		 * between the save and the reload that follows it.
+		 */
+		var renderContents = m.renderContents;
+
+		m.renderContents = function() {
+			return renderContents.apply(this, arguments).then(function(mapEl) {
+				return decorateMap(mapEl, statusPane);
+			});
+		};
 
 		/* ---------------------------------------------------------------- */
 		/* RGB LED                                                           */
@@ -801,8 +995,6 @@ return view.extend({
 		}
 
 		return m.render().then(function(node) {
-			node.insertBefore(status, node.firstChild);
-
 			/*
 			 * A <select> with no entry marked selected shows its first one, so
 			 * the LED on screen is not always the LED the configuration names:

@@ -447,10 +447,16 @@ The page renders the keys that are actually present rather than enumerating
 for the keys it recognises; an unrecognised key is still shown, under its own
 name. A backend that grows a sensor therefore needs no change here.
 
-**The fan line is assembled from whichever fields the document carries.** The
+**The fan caption is assembled from whichever fields the document carries.** The
 vendor backend has a tachometer and reports RPM; the generic one has none and
 reports the duty cycle it wrote. Rendering "0 RPM" for a backend that never
 claimed to know the speed would be worse than not showing a speed.
+
+**The page draws it as bars.** Lighting uses the effective brightness, the fan
+the duty cycle and the temperature the hottest reading (mapped onto 0–100 °C
+across the bar), each with a progress bar and a caption, in a "Live status" tab;
+the temperature bar turns amber at 60 °C and red at 80 °C. The document is
+refreshed every 3 seconds, including while another tab is selected.
 
 **The brightness reported is the effective one, not the configured one.**
 `brightness_percent` is the LED's actual brightness as a percentage of its own

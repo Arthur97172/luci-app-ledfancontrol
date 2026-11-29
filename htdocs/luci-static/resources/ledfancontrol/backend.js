@@ -45,7 +45,7 @@
  *   brightness                { min, max, step, default }
  *   fan                       { minKey, manualKey, unit, ... } or null
  *   extraFields               [{ key, label, ... }] rendered as plain numbers
- *   sensors                   [{ key, label, unit }] for the status box
+ *   sensors                   [{ key, label, unit }] for the status tab
  */
 
 /*
@@ -357,7 +357,7 @@ function buildSysfs(caps) {
 	 * itself. The test is whether *any* device offers it rather than the
 	 * selected one, because which LED is selected is not known until the form
 	 * is filled in; a LED without it falls back to a steady light, and the
-	 * status box reports what was actually applied.
+	 * status tab reports what was actually applied.
 	 */
 	if (anyTimer || groups.length)
 		effects.push({ value: 'blink', label: _('Blinking'), colour: true });
@@ -465,7 +465,7 @@ function buildSysfs(caps) {
 		 * its range can be set there - but it is a real floor, not a
 		 * suggestion, so choosing 10 lowers the curve's bottom and the manual
 		 * minimum with it, and a fan that stalls below some duty will stall
-		 * here too. The status box reports the duty actually written.
+		 * here too. The status tab reports the duty actually written.
 		 */
 		fan: fans.length ? {
 			minKey: 'min_pwm',
